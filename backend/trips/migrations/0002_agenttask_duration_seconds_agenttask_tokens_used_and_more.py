@@ -3,6 +3,29 @@
 import django.db.models.deletion
 import uuid
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
+
+
+class ConvertPrimaryKey(migrations.AlterField):
+    """Neither of these two primary keys has inbound foreign keys in 0001."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        if schema_editor.connection.vendor != "postgresql":
+            return super().database_forwards(app_label, schema_editor, from_state, to_state)
+        model = from_state.apps.get_model(app_label, self.model_name)
+        if not self.allow_migrate_model(schema_editor.connection.alias, model):
+            return
+        table = schema_editor.quote_name(model._meta.db_table)
+        # PostgreSQL cannot cast bigint to uuid. Keep every row and its
+        # session relationship, generating a distinct UUID for each row.
+        schema_editor.execute(f'ALTER TABLE {table} ALTER COLUMN "id" DROP IDENTITY IF EXISTS')
+        schema_editor.execute(f'ALTER TABLE {table} ALTER COLUMN "id" DROP DEFAULT')
+        schema_editor.execute(f'ALTER TABLE {table} ALTER COLUMN "id" TYPE uuid USING gen_random_uuid()')
+
+    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+        if schema_editor.connection.vendor == "postgresql":
+            raise IrreversibleError("Original integer primary keys cannot be recovered from UUIDs.")
+        return super().database_backwards(app_label, schema_editor, from_state, to_state)
 
 
 class Migration(migrations.Migration):
@@ -37,7 +60,7 @@ class Migration(migrations.Migration):
             name='status',
             field=models.CharField(choices=[('pending', 'Pending'), ('running', 'Running'), ('completed', 'Completed'), ('failed', 'Failed')], db_index=True, default='pending', help_text='Overall trip lifecycle status.', max_length=20),
         ),
-        migrations.AlterField(
+        ConvertPrimaryKey(
             model_name='itinerary',
             name='id',
             field=models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False),
@@ -52,7 +75,7 @@ class Migration(migrations.Migration):
             name='destination',
             field=models.CharField(db_index=True, max_length=200),
         ),
-        migrations.AlterField(
+        ConvertPrimaryKey(
             model_name='trippreferences',
             name='id',
             field=models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False),
