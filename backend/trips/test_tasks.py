@@ -19,6 +19,35 @@ def job(session=None, kind="generate", prompt="Plan Paris"):
                                     task_type=kind, prompt=prompt, status="queued")
 
 
+@override_settings(FREE_DEMO=True)
+def test_free_demo_runs_after_commit_without_broker(django_capture_on_commit_callbacks):
+    from trips.tasks import demo_wakeup, publish_task, scan_jobs
+
+    task = job()
+    demo_wakeup.clear()
+    with patch("trips.tasks.run_agent_task.delay") as delay:
+        with django_capture_on_commit_callbacks(execute=True):
+            publish_task(task)
+            assert not demo_wakeup.is_set()
+        assert demo_wakeup.is_set()
+        demo_wakeup.clear()
+        delay.assert_not_called()
+    with patch("trips.tasks._invoke_agent", side_effect=[TimeoutError(), ("Paris", [], 42)]) as invoke:
+        def deliver(row):
+            run_agent_task.run(str(row.pk))
+
+        scan_jobs(deliver)
+        task.refresh_from_db()
+        assert task.status == "retrying"
+        scan_jobs(deliver)
+        assert invoke.call_count == 1
+        AgentTask.objects.filter(pk=task.pk).update(available_at=timezone.now())
+        scan_jobs(deliver)
+        task.refresh_from_db()
+        assert task.status == "completed"
+        assert task.result["itinerary"] == "Paris"
+
+
 def test_redelivery_does_not_call_provider_or_duplicate_results():
     task = job()
     with patch("trips.tasks._invoke_agent", return_value=("Full plan", ["weather"], 120)) as invoke:

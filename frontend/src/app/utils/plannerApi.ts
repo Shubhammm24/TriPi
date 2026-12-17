@@ -1,7 +1,7 @@
 import { guestHeaders, rememberGuest } from "./sessionAccess";
 import type { PlanResult } from "@/types/itinerary";
 
-const base = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const base = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 export type Action = "generate" | "refine" | "chat";
 export interface Job {
   action: Action;

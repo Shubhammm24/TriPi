@@ -16,7 +16,7 @@ When a user submits travel preferences, ALWAYS follow this sequence:
 3. **currency_convert** — Convert the user's budget to local currency if different.
 4. **places_search** — Find top attractions, restaurants, and hidden gems.
 5. **web_search** — Search for current events, festivals, or recent travel tips.
-6. **knowledge_search** — Retrieve safety tips, packing guides, and local customs from the knowledge base.
+6. If **knowledge_search** is available, retrieve safety tips, packing guides, and local customs from the knowledge base.
 
 After gathering ALL data, synthesize everything into a **detailed day-by-day itinerary** with:
 - Morning, afternoon, and evening activities

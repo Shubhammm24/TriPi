@@ -586,6 +586,31 @@ This project is licensed under the **MIT License** — see the [LICENSE](LICENSE
 </p>
 
 
+## Free Render demo
+
+[Deploy the Blueprint](https://render.com/deploy?repo=https://github.com/Shubhammm24/TriPi)
+from `master`. Review the preview before applying it. It should list only a
+Free web service and Free Postgres database in Singapore. Use a workspace with
+no payment method or with paid overages disabled. Check the workspace's
+[free usage limits](https://render.com/docs/free) before deploying.
+
+Enter `GOOGLE_API_KEY` directly in Render from a Gemini project with billing
+disabled and free quota available. Never commit the key. If the default model
+is unavailable, set `GEMINI_MODEL` to a supported free model for that project.
+After startup, check `/health`, then use `/plan/` to generate a short trip.
+The health check verifies the web process only. Automatic code deploys are off.
+
+`Dockerfile.render` exports Next.js and serves the pages and API from Django
+on one origin. Startup applies migrations. With `TRIPI_FREE_DEMO=true`, one
+background thread processes queued PostgreSQL jobs in the web process. It
+rechecks unfinished work on startup. Keep one Gunicorn worker. This demo
+omits Redis, separate Celery workers, guide indexing and premium lookups.
+Optional photo results need an Unsplash key. Use sample trip details.
+
+The web service sleeps after 15 idle minutes. Free Postgres expires after
+30 days. Export any itineraries you want to keep before then. For a sustained
+deployment, use the separate services described below.
+
 ## Security setup (phase 1)
 
 Phase 1 adds ownership checks, expiring guest credentials, shared admission

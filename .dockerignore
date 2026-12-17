@@ -1,0 +1,13 @@
+.git
+.agents
+.venv
+venv
+**/.env*
+**/*.sqlite3*
+**/__pycache__
+**/.pytest_cache
+**/.chroma
+**/node_modules
+**/.next
+frontend/out
+backend/staticfiles

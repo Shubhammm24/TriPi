@@ -44,11 +44,13 @@ def build_agent(api_key: str | None = None):
     key = api_key or os.getenv("GOOGLE_API_KEY", "")
 
     model_name = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+    demo = os.getenv("TRIPI_FREE_DEMO", "false").lower() == "true"
     llm = ChatGoogleGenerativeAI(
         model=model_name,
         google_api_key=key,
         temperature=0.7,
         max_output_tokens=8192,
+        **({"timeout": 30, "max_retries": 0} if demo else {}),
     )
 
     tools = [
@@ -57,8 +59,7 @@ def build_agent(api_key: str | None = None):
         web_search,
         places_search,
         currency_convert,
-        knowledge_search,
-        *_get_optional_tools(),
+        *([] if demo else [knowledge_search, *_get_optional_tools()]),
     ]
 
     # Context is rebuilt from committed database history by the task runner.

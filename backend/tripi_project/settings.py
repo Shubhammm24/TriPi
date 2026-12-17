@@ -35,6 +35,9 @@ SECRET_KEY = os.getenv(
 )
 
 PRODUCTION = os.getenv("DJANGO_ENV", "development").lower() == "production"
+# Render generates 256 bits per value. Combine both parts for Django's length check.
+if PRODUCTION and os.getenv("DJANGO_SECRET_KEY") and os.getenv("DJANGO_SECRET_SUFFIX"):
+    SECRET_KEY += os.environ["DJANGO_SECRET_SUFFIX"]
 DEBUG = os.getenv("DJANGO_DEBUG", "False" if PRODUCTION else "True").lower() in ("true", "1", "yes")
 if PRODUCTION and DEBUG:
     raise ImproperlyConfigured("DJANGO_DEBUG must be false in production.")
@@ -42,6 +45,8 @@ if PRODUCTION and DEBUG:
 ALLOWED_HOSTS = [h.strip() for h in os.getenv(
     "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]" if DEBUG else ""
 ).split(",") if h.strip()]
+if os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+    ALLOWED_HOSTS.append(os.environ["RENDER_EXTERNAL_HOSTNAME"])
 if not DEBUG:
     if (len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 5
             or SECRET_KEY.startswith("django-insecure-") or "change-me" in SECRET_KEY):
@@ -202,6 +207,13 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
+if os.getenv("TRIPI_WEB_ROOT"):
+    MIDDLEWARE.insert(MIDDLEWARE.index("django.middleware.security.SecurityMiddleware") + 1,
+                      "whitenoise.middleware.WhiteNoiseMiddleware")
+    WHITENOISE_ROOT = os.environ["TRIPI_WEB_ROOT"]
+    WHITENOISE_INDEX_FILE = "index.html"
+    WHITENOISE_MAX_AGE = 0
+
 # ---------------------------------------------------------------------------
 # Default auto field
 # ---------------------------------------------------------------------------
@@ -341,7 +353,10 @@ if not DEBUG and not USE_POSTGRES:
 AGENT_MAX_ATTEMPTS = 2
 AGENT_LEASE_SECONDS = 180
 AGENT_QUEUE_TIMEOUT = 900
-if not DEBUG and not USE_REDIS:
+FREE_DEMO = os.getenv("TRIPI_FREE_DEMO", "false").lower() == "true"
+if FREE_DEMO and (USE_REDIS or not GOOGLE_API_KEY.strip()):
+    raise ImproperlyConfigured("The demo needs GOOGLE_API_KEY and must run without Redis.")
+if not DEBUG and not USE_REDIS and not FREE_DEMO:
     raise ImproperlyConfigured("Production requires USE_REDIS=true and a running worker and beat scheduler.")
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_REJECT_ON_WORKER_LOST = True

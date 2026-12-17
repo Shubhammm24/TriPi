@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+# Temporary demo only. Free Postgres expires 30 days after creation.
+databases:
+  - name: tripi-demo-db
+    region: singapore
+    plan: free
+    postgresMajorVersion: "16"
+    ipAllowList: []
+
+services:
+  - type: web
+    name: tripi-demo
+    region: singapore
+    plan: free
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    autoDeployTrigger: "off"
+    healthCheckPath: /health
+    envVars:
+      - key: DJANGO_ENV
+        value: production
+      - key: DJANGO_DEBUG
+        value: "false"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_SECRET_SUFFIX
+        generateValue: true
+      - key: DJANGO_TRUST_PROXY
+        value: "true"
+      - key: USE_POSTGRES
+        value: "true"
+      - key: TRIPI_FREE_DEMO
+        value: "true"
+      - key: AI_MAX_CONCURRENT
+        value: "1"
+      - key: AI_REQUESTS_PER_DAY
+        value: "5"
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: POSTGRES_DB
+        fromDatabase: { name: tripi-demo-db, property: database }
+      - key: POSTGRES_USER
+        fromDatabase: { name: tripi-demo-db, property: user }
+      - key: POSTGRES_PASSWORD
+        fromDatabase: { name: tripi-demo-db, property: password }
+      - key: POSTGRES_HOST
+        fromDatabase: { name: tripi-demo-db, property: host }
+      - key: POSTGRES_PORT
+        fromDatabase: { name: tripi-demo-db, property: port }

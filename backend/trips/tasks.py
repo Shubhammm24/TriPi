@@ -6,6 +6,7 @@ messages and itinerary versions are unique per logical task.
 import json
 import logging
 import time
+from threading import Event
 import uuid
 from datetime import timedelta
 
@@ -20,6 +21,7 @@ from trips.extraction import extract_itinerary, ExtractionError
 from trips.models import AgentTask, Session, Message, Itinerary, TripPreferences
 
 logger = logging.getLogger("trips.tasks")
+demo_wakeup = Event()
 ACTIVE = ["pending", "queued", "running", "retrying"]
 WAITING = ["pending", "queued", "retrying"]
 _agent = None
@@ -215,6 +217,8 @@ def run_agent_task(self, task_id, session_id=None, prompt=None, thread_id=None, 
     except Exception as exc:
         logger.warning("Agent task %s attempt %s failed (%s)", task.pk, task.attempts, type(exc).__name__)
         retrying = _fail(task.pk, task.run_token, time.monotonic() - start)
+        if retrying and settings.FREE_DEMO:
+            return  # The demo runner honors available_at on its next scan.
         if retrying and not settings.CELERY_TASK_ALWAYS_EAGER:
             raise self.retry(countdown=5)
         if retrying:
@@ -239,6 +243,9 @@ def _wake_next(session_id):
 
 def publish_task(task):
     """Persisted tasks double as an outbox; recovery re-publishes missed deliveries."""
+    if settings.FREE_DEMO:
+        transaction.on_commit(demo_wakeup.set)
+        return
     result = run_agent_task.delay(task_id=str(task.pk))
     AgentTask.objects.filter(pk=task.pk).update(celery_task_id=result.id, dispatched_at=timezone.now())
     return result
@@ -246,8 +253,12 @@ def publish_task(task):
 
 @shared_task
 def recover_stuck_tasks():
+    return scan_jobs(publish_task)
+
+
+def scan_jobs(deliver):
     now = timezone.now()
-    ids = list(AgentTask.objects.filter(status__in=ACTIVE).values_list("pk", flat=True))
+    ids = list(AgentTask.objects.filter(status__in=ACTIVE).order_by("created_at", "pk").values_list("pk", flat=True))
     recovered = 0
     for task_id in ids:
         ref = AgentTask.objects.get(pk=task_id)
@@ -274,7 +285,7 @@ def recover_stuck_tasks():
                      (task.dispatched_at is None or task.dispatched_at < now - timedelta(seconds=60)))
         if ready:
             try:
-                publish_task(task)
+                deliver(task)
             except Exception as exc:
                 logger.warning("Unable to republish task %s (%s)", task.pk, type(exc).__name__)
     return recovered

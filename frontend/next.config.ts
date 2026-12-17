@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  output: process.env.TRIPI_STATIC_EXPORT === "1" ? "export" : "standalone",
+  trailingSlash: process.env.TRIPI_STATIC_EXPORT === "1",
   images: {
     unoptimized: true,
     remotePatterns: [
