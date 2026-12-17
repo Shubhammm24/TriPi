@@ -169,7 +169,7 @@ Open `.env` and add your Google Gemini API key:
 ```env
 GOOGLE_API_KEY=your_gemini_api_key_here
 ```
-*(Optional keys like `SERPAPI_API_KEY`, `AMADEUS_API_KEY`, and `UNSPLASH_ACCESS_KEY` can be left blank initially — TriPi operates with full functionality using only `GOOGLE_API_KEY`.)*
+*(Optional keys like `SERPAPI_API_KEY`, `AMADEUS_API_KEY`, and `UNSPLASH_ACCESS_KEY` can be left blank initially — the core planner runs with `GOOGLE_API_KEY`.)*
 
 #### 3. Backend Setup
 
@@ -233,6 +233,14 @@ npm run dev
 2. Click **"Start Planning"** to enter your trip destination, dates, budget, and travel preferences.
 3. Click **"Generate Itinerary"** — the agent will execute real-time tools and generate your schedule.
 4. Interact with the **interactive map**, **budget tracker**, **photo preview**, or use the **voice / chat panel** to refine!
+
+After the planner accepts a request, you can refresh the same tab to reconnect.
+TriPi stores the form, task references and guest credentials in session storage.
+**Pause updates** stops checking for results while the server continues working.
+**Resume** checks the existing job without submitting it again. **Start Over**
+forgets the current trip reference. Closing the tab or blocking browser storage
+can prevent recovery. Failed refinements leave the last successful plan available.
+
 
 ---
 
@@ -403,9 +411,10 @@ Dispatches an asynchronous trip generation task.
   "destination": "Tokyo",
   "origin": "San Francisco",
   "duration": 5,
-  "start_date": "2026-11-01",
-  "end_date": "2026-11-06",
-  "budget": "$3500",
+  "start_date": "2027-11-01",
+  "end_date": "2027-11-06",
+  "budget": "3500",
+  "budget_currency": "USD",
   "purpose": "Leisure & Culture",
   "interests": ["Food & Dining", "Historic Temples", "Anime & Tech"],
   "dietary_preferences": ["Vegetarian"],
@@ -502,7 +511,7 @@ Configure these keys in your `.env` file at the root of the project:
 | `USE_REDIS` | No | `False` | When `True`, connects to Redis; otherwise runs Celery in eager memory. |
 | `REDIS_URL` | No | `redis://localhost:6379/0` | Redis broker and results connection string. |
 | `SERPAPI_API_KEY` | No | — | Optional: unlocks real Google Flights search schedules & fares. |
-| `AMADEUS_API_KEY` | No | — | Optional: unlocks live hotel accommodation discovery. |
+| `AMADEUS_API_KEY` | No | — | Amadeus hotel search (test environment by default). |
 | `AMADEUS_API_SECRET` | No | — | Optional: Amadeus API authentication secret. |
 | `UNSPLASH_ACCESS_KEY`| No | — | Optional: fetches destination photo galleries from Unsplash. |
 | `NEXT_PUBLIC_API_URL`| No | `http://localhost:8000` | Backend API base URL consumed by Next.js frontend. |
@@ -630,7 +639,7 @@ python backend/manage.py check --deploy --fail-level WARNING
 
 Defaults are 180 API requests/minute, 10 auth requests/minute, 30 AI request
 attempts per 24-hour window, and two active AI jobs. AI quotas include extraction
-and invalid/rejected attempts; they are not a monetary spending cap. Limits apply
+on the standalone endpoint and invalid/rejected attempts; they are not a monetary spending cap. Limits apply
 to both source IP and account, where authenticated, and are adjustable through the
 variables in `.env.example`. Exceeding a limit returns 429 with `Retry-After`.
 Counters are shared in the database and use PostgreSQL row locks in production.
@@ -644,10 +653,7 @@ leases expire after ten minutes if the request process crashes. Phase 2 schedule
 lease rows should be periodically pruned as part of operations setup.
 
 Account password validation now uses Django's configured validators. Request
-strings/lists are bounded, and trip duration is capped at 30 days; semantic date
-and budget validation remains phase 3 work. These changes do not complete the
-Docker routing, persistent conversation memory, or full deployment hardening.
-
+strings/lists are bounded, and trip duration is capped at 30 days.
 
 ## Durable execution (phase 2)
 
@@ -711,3 +717,38 @@ python -m pytest backend/trips/test_tasks.py -p no:cacheprovider
 These integration tests are skipped by the default SQLite suite. Actual worker
 crash/restart, broker outage and PostgreSQL concurrency validation in staging are
 still required before public deployment.
+
+## Travel data and estimates (phase 3)
+
+Apply the new migrations with `python backend/manage.py migrate` before restarting
+the API and worker. Existing budget strings are retained. During refinement,
+legacy budgets are parsed when possible. Unrecognized amounts leave the written
+plan available with an explicit map/budget error.
+
+- Use YYYY-MM-DD dates, starting today or later. The end date is checkout.
+  Same-day trips count as one day. The server derives duration, rejects conflicting
+  lengths and accepts at most 30 days.
+- Send a positive decimal `budget` and `budget_currency` (USD, INR, EUR, GBP,
+  JPY, CAD, AUD, SGD, AED, CHF, THB or NZD). Use at most two decimal places,
+  or whole yen. Legacy currency prefixes and grouped amounts are supported.
+  Unqualified amounts default to USD.
+- Generation and refinement now run one additional extraction call in the worker.
+  Each saved version includes validated places and a budget breakdown. Polling
+  returns these in `result.structured_data`. The original budget comes from the
+  request and estimated totals are computed from the five categories. Coordinates
+  are range-checked, not independently geocoded. Confirm locations and prices.
+- Extraction failures return a completed written plan with null structured data
+  and `result.extraction_error`. The standalone extraction endpoint requires
+  itinerary, destination and budget, accepts optional duration and currency,
+  and returns 502 for invalid or unavailable provider output. Text longer than
+  40,000 characters is rejected for extraction instead of silently truncated.
+- `result.sources` distinguishes live lookups, saved guides, test data and
+  unavailable tools. A successful lookup does not verify every generated detail.
+  Set `AMADEUS_ENV=production` only with production Amadeus credentials.
+  Flight search uses `SERPAPI_API_KEY`. Hotel totals cover the stay.
+- Run `docker compose exec celery-worker python -m rag.ingest` to index the guides.
+  The Compose worker uses a persistent volume. On Render, mount a persistent
+  disk on the worker and set `TRIPI_RAG_DIR` to that mount. Run ingestion on
+  that worker. The dedicated collection is synchronized by relative file path
+  and chunk position. Re-ingesting replaces changed chunks and removes stale
+  entries after successful writes. Empty source directories leave the index intact.

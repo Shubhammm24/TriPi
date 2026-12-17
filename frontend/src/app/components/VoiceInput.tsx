@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useVoice, VoiceStatus } from "@/app/hooks/useVoice";
+import { useVoice } from "@/app/hooks/useVoice";
 import { useVoiceSettings } from "@/app/hooks/useVoiceSettings";
 
 /* ═══════════════════════════════════════════════════════════
@@ -47,8 +47,6 @@ export default function VoiceInput({
     transcript,
     interimTranscript,
     toggleListening,
-    stopListening,
-    clearTranscript,
     errorMessage,
   } = useVoice({
     language: language || settings.sttLanguage,
@@ -75,46 +73,6 @@ export default function VoiceInput({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number>(0);
   const streamRef = useRef<MediaStream | null>(null);
-
-  /** Set up audio analyser when recording starts */
-  useEffect(() => {
-    if (status === "listening") {
-      navigator.mediaDevices
-        .getUserMedia({ audio: true })
-        .then((stream) => {
-          streamRef.current = stream;
-          const audioCtx = new AudioContext();
-          const source = audioCtx.createMediaStreamSource(stream);
-          const analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 64;
-          source.connect(analyser);
-          analyserRef.current = analyser;
-
-          drawWaveform();
-        })
-        .catch(() => {
-          // Microphone already captured by SpeechRecognition — draw fallback
-          drawFallbackWaveform();
-        });
-    } else {
-      // Cleanup
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-      }
-      analyserRef.current = null;
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-      }
-    }
-
-    return () => {
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status]);
 
   /** Draw real audio waveform bars */
   const drawWaveform = useCallback(() => {
@@ -201,6 +159,39 @@ export default function VoiceInput({
 
     draw();
   }, []);
+
+  useEffect(() => {
+    if (status !== "listening") return;
+    let disposed = false;
+    let context: AudioContext | undefined;
+    async function connect() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (disposed) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        streamRef.current = stream;
+        context = new AudioContext();
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 64;
+        context.createMediaStreamSource(stream).connect(analyser);
+        analyserRef.current = analyser;
+        drawWaveform();
+      } catch {
+        if (!disposed) drawFallbackWaveform();
+      }
+    }
+    void connect();
+    return () => {
+      disposed = true;
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+      analyserRef.current = null;
+      cancelAnimationFrame(animFrameRef.current);
+      void context?.close();
+    };
+  }, [status, drawWaveform, drawFallbackWaveform]);
 
   // Don't render if browser doesn't support speech recognition
   if (!isSupported) return null;

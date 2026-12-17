@@ -1,5 +1,7 @@
 "use client";
 
+import { useHydrated } from "./useHydrated";
+
 import { useState, useCallback, useRef, useEffect } from "react";
 
 /* ═══════════════════════════════════════════════════════════
@@ -71,7 +73,7 @@ export function useVoice(options: UseVoiceOptions = {}): UseVoiceReturn {
   } = options;
 
   const SpeechRecognitionCtor = getSpeechRecognition();
-  const isSupported = SpeechRecognitionCtor !== null;
+  const isSupported = useHydrated() && SpeechRecognitionCtor !== null;
 
   const [status, setStatus] = useState<VoiceStatus>("idle");
   const [transcript, setTranscript] = useState("");
@@ -103,6 +105,7 @@ export function useVoice(options: UseVoiceOptions = {}): UseVoiceReturn {
 
     // Tear down any existing instance
     if (recognitionRef.current) {
+      recognitionRef.current.onend = null;
       recognitionRef.current.abort();
       recognitionRef.current = null;
     }
@@ -150,6 +153,7 @@ export function useVoice(options: UseVoiceOptions = {}): UseVoiceReturn {
       // "aborted" fires when we call .abort() — not a real error
       if (event.error === "aborted") return;
 
+      manualStopRef.current = true;
       const messages: Record<string, string> = {
         "not-allowed": "Microphone access was denied. Please allow microphone permissions.",
         "no-speech": "No speech detected. Please try again.",
@@ -183,7 +187,9 @@ export function useVoice(options: UseVoiceOptions = {}): UseVoiceReturn {
     try {
       recognition.start();
     } catch {
-      setErrorMessage("Failed to start speech recognition.");
+      const message = "Could not start voice input. Check microphone permissions.";
+      setErrorMessage(message);
+      onErrorRef.current?.(message);
       setStatus("error");
     }
   }, [SpeechRecognitionCtor, language, continuous, interimResults]);
@@ -215,6 +221,7 @@ export function useVoice(options: UseVoiceOptions = {}): UseVoiceReturn {
     return () => {
       if (recognitionRef.current) {
         manualStopRef.current = true;
+        recognitionRef.current.onend = null;
         recognitionRef.current.abort();
         recognitionRef.current = null;
       }

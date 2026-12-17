@@ -83,7 +83,7 @@ def destination_info(country_or_city: str) -> str:
             f"   Driving Side: {driving_side.capitalize()}",
         ]
 
-        return "\n".join(lines)
+        return "[live] " + "\n".join(lines)
 
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:

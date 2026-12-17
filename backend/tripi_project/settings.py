@@ -337,7 +337,7 @@ LOGGING = {
 if not DEBUG and not USE_POSTGRES:
     raise ImproperlyConfigured("Production requires USE_POSTGRES=true for atomic admission limits.")
 
-# Worker hard limit is 120 seconds; claims live longer to fence late results.
+# Worker hard limit is 160 seconds; claims live longer to fence late results.
 AGENT_MAX_ATTEMPTS = 2
 AGENT_LEASE_SECONDS = 180
 AGENT_QUEUE_TIMEOUT = 900

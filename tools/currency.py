@@ -44,6 +44,7 @@ def currency_convert(amount: float, from_currency: str, to_currency: str) -> str
         converted = amount * rate
 
         return (
+            "[live] "
             f"💰 Currency Conversion\n"
             f"   {amount:,.2f} {from_currency} = {converted:,.2f} {to_currency}\n"
             f"   Exchange Rate: 1 {from_currency} = {rate:,.4f} {to_currency}\n"

@@ -23,7 +23,7 @@ export default function PdfExport({ destination, startDate, endDate, budget }: P
       const html2pdf = (await import("html2pdf.js")).default;
 
       // Find the itinerary content
-      const itineraryEl = document.querySelector("[data-itinerary-content]");
+      const itineraryEl = document.querySelector("[data-export-content]") ?? document.querySelector("[data-itinerary-content]");
       if (!itineraryEl) {
         alert("No itinerary content found to export.");
         generating.current = false;

@@ -38,7 +38,7 @@ def knowledge_search(query: str) -> str:
             lines.append(f"  [{category}] {content}")
             lines.append("")
 
-        return "\n".join(lines)
+        return "[guide] " + "\n".join(lines)
 
     except Exception as e:
         return (

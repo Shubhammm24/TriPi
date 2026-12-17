@@ -36,7 +36,7 @@ def web_search(query: str) -> str:
                 lines.append(f"     Source: {href}")
             lines.append("")
 
-        return "\n".join(lines)
+        return "[live] " + "\n".join(lines)
 
     except ImportError:
         return (

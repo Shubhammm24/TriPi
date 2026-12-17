@@ -9,6 +9,12 @@ import httpx
 from langchain_core.tools import tool
 
 
+def _base_url():
+    return {"test": "https://test.api.amadeus.com", "production": "https://api.amadeus.com"}[
+        os.getenv("AMADEUS_ENV", "test").strip().lower()
+    ]
+
+
 def _get_amadeus_token() -> str | None:
     """Authenticate with Amadeus and return an access token."""
     api_key = os.getenv("AMADEUS_API_KEY")
@@ -20,7 +26,7 @@ def _get_amadeus_token() -> str | None:
     try:
         with httpx.Client(timeout=10) as client:
             resp = client.post(
-                "https://test.api.amadeus.com/v1/security/oauth2/token",
+                f"{_base_url()}/v1/security/oauth2/token",
                 data={
                     "grant_type": "client_credentials",
                     "client_id": api_key,
@@ -60,7 +66,7 @@ def hotel_search(city: str, checkin: str, checkout: str, adults: int = 1) -> str
 
     try:
         # Step 1: Get hotel list by city
-        list_url = "https://test.api.amadeus.com/v1/reference-data/locations/hotels/by-city"
+        list_url = f"{_base_url()}/v1/reference-data/locations/hotels/by-city"
         headers = {"Authorization": f"Bearer {token}"}
         list_params = {"cityCode": city.upper(), "radius": 10, "radiusUnit": "KM"}
 
@@ -76,7 +82,7 @@ def hotel_search(city: str, checkin: str, checkout: str, adults: int = 1) -> str
         hotel_ids = [h.get("hotelId") for h in hotels if h.get("hotelId")]
 
         # Step 2: Get offers for these hotels
-        offers_url = "https://test.api.amadeus.com/v3/shopping/hotel-offers"
+        offers_url = f"{_base_url()}/v3/shopping/hotel-offers"
         offers_params = {
             "hotelIds": ",".join(hotel_ids),
             "checkInDate": checkin,
@@ -96,12 +102,13 @@ def hotel_search(city: str, checkin: str, checkout: str, adults: int = 1) -> str
         if not results:
             return f"No hotel offers available for {city} on {checkin} to {checkout}."
 
-        lines = [f"🏨 Hotel Options in {city} ({checkin} to {checkout})\n"]
+        source = "Test data" if "test." in _base_url() else "Live Amadeus offers"
+        lines = [f"{source} | 🏨 Hotel Options in {city} ({checkin} to {checkout})\n"]
 
         for i, hotel in enumerate(results[:5], 1):
             h = hotel.get("hotel", {})
             name = h.get("name", "Unknown Hotel")
-            rating = h.get("rating", "?")
+            rating = str(h.get("rating", "?"))
 
             offers = hotel.get("offers", [{}])
             if offers:
@@ -116,10 +123,10 @@ def hotel_search(city: str, checkin: str, checkout: str, adults: int = 1) -> str
                 room_type = "Standard"
 
             lines.append(f"  {i}. **{name}** {'⭐' * int(rating) if rating.isdigit() else ''}")
-            lines.append(f"     Room: {room_type} | Price: {total} {currency}/night")
+            lines.append(f"     Room: {room_type} | Price: {total} {currency} for the stay")
             lines.append("")
 
-        return "\n".join(lines)
+        return ("[test] " if source == "Test data" else "[live] ") + "\n".join(lines)
 
     except Exception as e:
         return f"Hotel search error: {str(e)}"

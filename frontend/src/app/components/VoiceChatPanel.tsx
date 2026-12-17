@@ -1,7 +1,5 @@
 "use client";
 
-import { guestHeaders, rememberGuest } from "@/app/utils/sessionAccess";
-
 import { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useVoice } from "@/app/hooks/useVoice";
@@ -13,8 +11,6 @@ import {
   stripMarkdownSymbols,
   StructuredVoiceItem,
 } from "@/app/utils/voiceFormatter";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface Message {
   id: string;
@@ -30,14 +26,15 @@ interface VoiceChatPanelProps {
   sessionId?: string;
   destination?: string;
   itinerary?: string;
-  onItineraryUpdated?: (newItinerary: string) => void;
+  disabled: boolean;
+  onRequest: (action: "chat" | "refine", body: object) => Promise<string>;
 }
 
 export default function VoiceChatPanel({
   sessionId,
   destination,
   itinerary,
-  onItineraryUpdated,
+  onRequest, disabled,
 }: VoiceChatPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -60,7 +57,7 @@ export default function VoiceChatPanel({
     },
   ]);
 
-  const chatSessionRef = useRef<string | undefined>(undefined);
+
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -89,7 +86,7 @@ export default function VoiceChatPanel({
   const handleSendMessage = useCallback(
     async (messageText: string) => {
       const trimmed = messageText.trim();
-      if (!trimmed || isProcessing) return;
+      if (!trimmed || isProcessing || disabled) return;
 
       stopTTS();
       const userMsg: Message = {
@@ -104,97 +101,15 @@ export default function VoiceChatPanel({
       setIsProcessing(true);
 
       try {
-        const candidate = sessionId || chatSessionRef.current;
-        const validSessionId = candidate &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate)
-            ? candidate : undefined;
-
-        const isRefineRequest =
-          /change|swap|replace|modify|update|more|less|add|remove|budget/i.test(trimmed) &&
-          !!validSessionId &&
-          !!itinerary;
-
-        const endpoint = isRefineRequest ? `${API_URL}/api/refine` : `${API_URL}/api/chat`;
-        const body: Record<string, string> = isRefineRequest && validSessionId
-          ? { session_id: validSessionId, feedback: trimmed }
-          : validSessionId
-          ? { session_id: validSessionId, message: trimmed }
-          : { message: trimmed };
-
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...guestHeaders(validSessionId) },
-          body: JSON.stringify(body),
-        });
-
-        if (!res.ok) {
-          throw new Error("Unable to reach TriPi agent service.");
-        }
-
-        const data = await res.json();
-        if (data.session_id) {
-          rememberGuest(data.session_id, data.guest_token);
-          chatSessionRef.current = data.session_id;
-        }
-
-        // Django returns task ID for background Celery processing or direct reply
-        let replyText = "";
-
-        if (data.task_id) {
-          // Poll for task completion
-          const POLL_INTERVAL = 1500;
-          const MAX_POLLS = 40;
-          let polls = 0;
-
-          while (polls < MAX_POLLS) {
-            await new Promise((r) => setTimeout(r, POLL_INTERVAL));
-            polls++;
-
-            try {
-              const pollRes = await fetch(`${API_URL}/api/tasks/${data.task_id}/`, { headers: guestHeaders(data.session_id || validSessionId) });
-              if (!pollRes.ok) continue;
-              const taskData = await pollRes.json();
-
-              if (taskData.status === "completed" && taskData.result) {
-                if (isRefineRequest && taskData.result.itinerary) {
-                  onItineraryUpdated?.(taskData.result.itinerary);
-                  replyText =
-                    "I've updated your itinerary based on your request! Check out the itinerary tab to see the latest schedule.";
-                } else {
-                  replyText =
-                    taskData.result.itinerary ||
-                    taskData.result.reply ||
-                    taskData.result.message ||
-                    "I've processed your travel request!";
-                }
-                break;
-              } else if (taskData.status === "failed") {
-                replyText = `Sorry, I encountered an issue: ${taskData.error || "Unknown error"}`;
-                break;
-              }
-            } catch {
-              // Retry next poll
-            }
-          }
-
-          if (!replyText) {
-            replyText = "I'm still organizing the travel details. Please check the itinerary in a moment!";
-          }
-        } else {
-          replyText =
-            data.itinerary ||
-            data.reply ||
-            data.message ||
-            "Here's what I recommend for your journey!";
-        }
+        const refine = sessionId && itinerary &&
+          /change|swap|replace|modify|update|more|less|add|remove|budget/i.test(trimmed);
+        const replyText = await (refine
+          ? onRequest("refine", { feedback: trimmed })
+          : onRequest("chat", { message: trimmed }));
+        if (!replyText) return;
 
         // Parse specifically for the Voice Concierge (removes *, # and condenses into clean highlights)
         const parsed = parseVoiceConciergeResponse(replyText, destination);
-
-        // Keep the main output intact and detailed: pass the full raw itinerary to the main page
-        if (isRefineRequest && parsed.hasItineraryUpdate && parsed.rawItinerary) {
-          onItineraryUpdated?.(parsed.rawItinerary);
-        }
 
         const conciergeMsg: Message = {
           id: `concierge-${Date.now()}`,
@@ -231,7 +146,7 @@ export default function VoiceChatPanel({
         setIsProcessing(false);
       }
     },
-    [isProcessing, sessionId, itinerary, destination, onItineraryUpdated, settings.autoReadChat, speak, stopTTS]
+    [isProcessing, sessionId, itinerary, destination, onRequest, disabled, settings.autoReadChat, speak, stopTTS]
   );
 
   // Speech to Text hook
@@ -612,7 +527,7 @@ export default function VoiceChatPanel({
                     key={idx}
                     className="voice-quick-chip"
                     onClick={() => handleSendMessage(p)}
-                    disabled={isProcessing}
+                    disabled={disabled || isProcessing}
                   >
                     💬 {p}
                   </button>
@@ -668,13 +583,13 @@ export default function VoiceChatPanel({
                     placeholder="Or type a question or change..."
                     value={textInput}
                     onChange={(e) => setTextInput(e.target.value)}
-                    disabled={isProcessing}
+                    disabled={disabled || isProcessing}
                     style={{ fontSize: 13 }}
                   />
                   <button
                     type="submit"
                     className="btn btn-primary"
-                    disabled={!textInput.trim() || isProcessing}
+                    disabled={disabled || !textInput.trim() || isProcessing}
                     style={{ padding: "0 18px", flexShrink: 0 }}
                   >
                     Send

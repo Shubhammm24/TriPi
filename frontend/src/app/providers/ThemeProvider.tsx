@@ -20,26 +20,25 @@ export function useTheme() {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>("dark");
-  const [mounted, setMounted] = useState(false);
-
   useEffect(() => {
-    const stored = localStorage.getItem("tripi-theme") as Theme | null;
-    if (stored) setTheme(stored);
-    setMounted(true);
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const initial = localStorage.getItem("tripi-theme") === "light" ? "light" : "dark";
+        setTheme(initial);
+        document.documentElement.setAttribute("data-theme", initial);
+      } catch { /* Storage is optional. */ }
+    });
+    return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    if (mounted) {
-      document.documentElement.setAttribute("data-theme", theme);
-      localStorage.setItem("tripi-theme", theme);
-    }
-  }, [theme, mounted]);
-
-  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
-
-  if (!mounted) {
-    return <>{children}</>;
-  }
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("tripi-theme", next); } catch { /* Use in-memory theme. */ }
+  };
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme }}>

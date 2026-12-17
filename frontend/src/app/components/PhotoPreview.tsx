@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { request } from "../utils/plannerApi";
+import Image from "next/image";
 import { motion } from "framer-motion";
 
 interface Place {
@@ -23,7 +25,7 @@ interface PhotoPreviewProps {
   destination: string;
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
 
 export default function PhotoPreview({ places, destination }: PhotoPreviewProps) {
   const [photos, setPhotos] = useState<(Photo & { placeName: string; day: number })[]>([]);
@@ -31,7 +33,11 @@ export default function PhotoPreview({ places, destination }: PhotoPreviewProps)
   const [selectedPhoto, setSelectedPhoto] = useState<(Photo & { placeName: string }) | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     const fetchPhotos = async () => {
+      await Promise.resolve();
+      if (signal.aborted) return;
       setLoading(true);
 
       // Get unique place names (limit to 8 to avoid rate limits)
@@ -57,11 +63,9 @@ export default function PhotoPreview({ places, destination }: PhotoPreviewProps)
         const results = await Promise.allSettled(
           batch.map(async (q) => {
             try {
-              const res = await fetch(
-                `${API_URL}/api/unsplash?query=${encodeURIComponent(q.query)}&per_page=2`
+              const data = await request<{ results: Photo[] }>(
+                `unsplash?query=${encodeURIComponent(q.query)}&per_page=2`, { signal }
               );
-              if (!res.ok) return [];
-              const data = await res.json();
               return (data.results || []).map((photo: Photo) => ({
                 ...photo,
                 placeName: q.placeName,
@@ -73,6 +77,7 @@ export default function PhotoPreview({ places, destination }: PhotoPreviewProps)
           })
         );
 
+        if (signal.aborted) return;
         results.forEach((r) => {
           if (r.status === "fulfilled" && r.value.length > 0) {
             allPhotos.push(...r.value);
@@ -84,11 +89,8 @@ export default function PhotoPreview({ places, destination }: PhotoPreviewProps)
       setLoading(false);
     };
 
-    if (places.length > 0) {
-      fetchPhotos();
-    } else {
-      setLoading(false);
-    }
+    void fetchPhotos();
+    return () => controller.abort();
   }, [places, destination]);
 
   if (loading) {
@@ -163,7 +165,7 @@ export default function PhotoPreview({ places, destination }: PhotoPreviewProps)
               border: "1px solid var(--border-glass)",
             }}
           >
-            <img
+            <Image unoptimized width={400} height={300}
               src={photo.url_small}
               alt={photo.alt || photo.placeName}
               loading="lazy"
@@ -238,10 +240,11 @@ export default function PhotoPreview({ places, destination }: PhotoPreviewProps)
             transition={{ duration: 0.2 }}
             style={{ maxWidth: "90vw", maxHeight: "85vh", position: "relative" }}
           >
-            <img
+            <Image unoptimized width={1080} height={810}
               src={selectedPhoto.url_regular}
               alt={selectedPhoto.alt || selectedPhoto.placeName}
               style={{
+                objectFit: "contain",
                 maxWidth: "100%",
                 maxHeight: "80vh",
                 borderRadius: "var(--radius-lg)",

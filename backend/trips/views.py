@@ -10,15 +10,12 @@ Why APIView instead of ViewSet?
   without navigating ViewSet mixin inheritance.
 """
 
-import json
 import logging
 import os
-import re
 
 import httpx
-from django.conf import settings
 from django.db import transaction
-from langchain_google_genai import ChatGoogleGenerativeAI
+from trips.extraction import extract_itinerary, ExtractionError
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -32,7 +29,6 @@ from rest_framework.exceptions import NotFound
 from trips.serializers import (
     ChatRequestSerializer,
     ExtractRequestSerializer,
-    ExtractResponseSerializer,
     GenerateRequestSerializer,
     ItineraryResponseSerializer,
     RefineRequestSerializer,
@@ -49,8 +45,6 @@ logger = logging.getLogger("trips.views")
 
 def _new_task(request, session, task_type, prompt):
     with transaction.atomic():
-        # Serialize submission ordering and attach admission in the same commit.
-        Session.objects.select_for_update().get(pk=session.pk)
         task = AgentTask.objects.create(session=session, task_type=task_type,
                                         prompt=prompt, status="queued")
         attach_admission(request, task)
@@ -112,6 +106,8 @@ class GenerateView(APIView):
             TripPreferences.objects.create(
                 session=session,
                 budget=data["budget"],
+                budget_amount=data["budget_amount"],
+                budget_currency=data["budget_currency"],
                 duration=data["duration"],
                 start_date=data["start_date"],
                 end_date=data["end_date"],
@@ -133,7 +129,7 @@ class GenerateView(APIView):
     - Destination: {data['destination']}
     - Duration: {data['duration']} days
     - Dates: {data['start_date']} to {data['end_date']}
-    - Budget: {data['budget']}
+    - Budget: {data['budget_amount']} {data['budget_currency']}
     - Traveling from: {data['origin']}
     - Purpose: {data.get('purpose', 'Leisure')}
     - Interests: {', '.join(data.get('interests', [])) or 'Various'}
@@ -300,34 +296,8 @@ class TaskStatusView(APIView):
 # Extract places (synchronous — fast LLM call, ~2s)
 # ---------------------------------------------------------------------------
 
-_extract_llm = None
-
-
-def _get_extract_llm():
-    """Lazy-load the extraction LLM (same pattern as FastAPI main.py)."""
-    global _extract_llm
-    if _extract_llm is None:
-        model_name = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
-        _extract_llm = ChatGoogleGenerativeAI(
-            model=model_name,
-            google_api_key=settings.GOOGLE_API_KEY,
-            temperature=0.1,
-            max_output_tokens=8192,
-        )
-    return _extract_llm
-
-
 class ExtractPlacesView(APIView):
-    """POST /api/extract-places — extract structured place data from markdown.
-
-    This is kept synchronous (not Celery) because:
-    - It's a single fast LLM call (~2 seconds)
-    - The frontend needs the result immediately to render the map/budget tabs
-    - It doesn't call any external APIs beyond Gemini
-
-    The logic is a direct port from FastAPI's extract_places() endpoint.
-    """
-
+    """Standalone extraction for API clients. Planner results already include this data."""
     permission_classes = [AllowAny]
 
     @limited_ai
@@ -335,98 +305,14 @@ class ExtractPlacesView(APIView):
         serializer = ExtractRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-
-        content = ""
         try:
-            llm = _get_extract_llm()
-
-            extraction_prompt = f"""Analyze this travel itinerary and extract structured data.
-
-ITINERARY:
-{data['itinerary'][:6000]}
-
-DESTINATION: {data['destination']}
-USER BUDGET: {data.get('budget', '')}
-
-Return a JSON object with this EXACT structure (no markdown, no code fences, just raw JSON):
-{{
-  "places": [
-    {{
-      "name": "Place Name",
-      "lat": 35.6762,
-      "lon": 139.6503,
-      "day": 1,
-      "time": "9:00 AM",
-      "category": "attraction|restaurant|hotel|transport|shopping|entertainment",
-      "cost": 1500,
-      "cost_usd": 10,
-      "currency": "JPY",
-      "description": "Brief description"
-    }}
-  ],
-  "budget_summary": {{
-    "total_estimated": 285000,
-    "user_budget": 300000,
-    "currency": "USD",
-    "breakdown": {{
-      "accommodation": 120000,
-      "food": 45000,
-      "activities": 35000,
-      "transport": 25000,
-      "miscellaneous": 10000
-    }}
-  }}
-}}
-
-IMPORTANT:
-- Use REAL latitude/longitude coordinates for each place in {data['destination']}
-- Extract ALL places mentioned in the itinerary
-- Estimate costs in USD for budget_summary
-- Parse the user budget "{data.get('budget', '')}" into a number for user_budget
-- Return ONLY valid JSON, no markdown formatting"""
-
-            result = llm.invoke(extraction_prompt)
-            content = result.content if hasattr(result, "content") else str(result)
-
-            # Clean up response — strip markdown code fences if present
-            content = content.strip()
-            content = re.sub(r"^```(?:json)?\s*", "", content)
-            content = re.sub(r"\s*```$", "", content)
-
-            parsed = json.loads(content)
-
-            places = parsed.get("places", [])
-            budget_data = parsed.get("budget_summary", {})
-            breakdown = budget_data.get("breakdown", {})
-
-            response_data = {
-                "places": places,
-                "budget_summary": {
-                    "total_estimated": budget_data.get("total_estimated", 0),
-                    "user_budget": budget_data.get("user_budget", 0),
-                    "currency": budget_data.get("currency", "USD"),
-                    "breakdown": {
-                        "accommodation": breakdown.get("accommodation", 0),
-                        "food": breakdown.get("food", 0),
-                        "activities": breakdown.get("activities", 0),
-                        "transport": breakdown.get("transport", 0),
-                        "miscellaneous": breakdown.get("miscellaneous", 0),
-                    },
-                },
-            }
-
-            return Response(response_data)
-
-        except json.JSONDecodeError as e:
-            logger.warning("JSON parse error in extract-places: %s", e)
-            logger.debug("Raw content: %s", content[:500])
-            return Response({"places": [], "budget_summary": {"total_estimated": 0, "user_budget": 0, "currency": "USD", "breakdown": {"accommodation": 0, "food": 0, "activities": 0, "transport": 0, "miscellaneous": 0}}})
-        except Exception:
-            logger.exception("Error in /api/extract-places")
-            return Response({"places": [], "budget_summary": {"total_estimated": 0, "user_budget": 0, "currency": "USD", "breakdown": {"accommodation": 0, "food": 0, "activities": 0, "transport": 0, "miscellaneous": 0}}})
+            structured, _ = extract_itinerary(data["itinerary"], data["destination"],
+                                              data["budget_amount"], data["budget_currency"], data["duration"])
+        except ExtractionError:
+            return Response({"detail": "Map and budget data unavailable."}, status=502)
+        return Response(structured)
 
 
-# ---------------------------------------------------------------------------
 # Unsplash proxy
 # ---------------------------------------------------------------------------
 
@@ -441,7 +327,12 @@ class UnsplashProxyView(APIView):
 
     def get(self, request):
         query = request.query_params.get("query", "")
-        per_page = int(request.query_params.get("per_page", 6))
+        try:
+            per_page = int(request.query_params.get("per_page", 6))
+            if not 1 <= per_page <= 30 or len(query) > 200:
+                raise ValueError
+        except ValueError:
+            return Response({"detail": "Invalid photo query or page size."}, status=400)
         access_key = os.getenv("UNSPLASH_ACCESS_KEY", "")
 
         if not access_key:

@@ -31,5 +31,5 @@ def get_vector_store(api_key: str | None = None) -> Chroma:
     return Chroma(
         collection_name=_COLLECTION_NAME,
         embedding_function=embeddings,
-        persist_directory=str(_PERSIST_DIR),
+        persist_directory=os.getenv("TRIPI_RAG_DIR") or str(_PERSIST_DIR),
     )

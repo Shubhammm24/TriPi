@@ -58,6 +58,8 @@ def weather_lookup(city: str, start_date: str, end_date: str) -> str:
 
         daily = weather_data.get("daily", {})
         dates = daily.get("time", [])
+        if not dates:
+            return "Forecast unavailable for these dates."
         max_temps = daily.get("temperature_2m_max", [])
         min_temps = daily.get("temperature_2m_min", [])
         precip = daily.get("precipitation_sum", [])
@@ -105,7 +107,7 @@ def weather_lookup(city: str, start_date: str, end_date: str) -> str:
             total_rain = sum(r for r in precip if r is not None)
             lines.append(f"\n📊 Summary: Avg High {avg_hi:.0f}°C, Avg Low {avg_lo:.0f}°C, Total Rain {total_rain:.0f}mm")
 
-        return "\n".join(lines)
+        return "[live] " + "\n".join(lines)
 
     except httpx.HTTPStatusError as e:
         return f"Weather API error: {e.response.status_code}"

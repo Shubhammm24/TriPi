@@ -51,7 +51,9 @@ def test_chat_keeps_itinerary_and_refine_versions_it():
 
 def test_fifo_and_duplicate_active_claims():
     first = job()
-    second = job(first.session, "refine")
+    second = AgentTask.objects.create(session=first.session, task_type="refine",
+                                      status="queued", prompt="Edit", created_at=first.created_at)
+    assert second.created_at > first.created_at
     assert _claim(second.pk) is None
     claimed = _claim(first.pk)
     assert claimed
@@ -136,8 +138,10 @@ def test_database_memory_survives_new_agent_instance():
     first = job()
     TripPreferences.objects.create(session=first.session, destination="Paris", origin="London",
                                     duration=3, budget="1000", start_date="2027-01-01", end_date="2027-01-04")
-    with patch("trips.tasks._invoke_agent", return_value=("Visit Louvre", [], 15)):
+    with patch("trips.tasks.extract_itinerary", return_value=({}, None)) as extract, \
+         patch("trips.tasks._invoke_agent", return_value=("Visit Louvre", [], 15)):
         run_agent_task.run(str(first.pk))
+    assert extract.call_args.args[2:4] == (1000, "USD")
     followup = job(first.session, "chat", "What did you recommend?")
     messages = conversation(followup)
     text = "\n".join(m.content for m in messages)

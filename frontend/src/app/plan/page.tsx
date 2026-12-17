@@ -1,8 +1,9 @@
 "use client";
 
-import { guestHeaders, rememberGuest } from "@/app/utils/sessionAccess";
+import { submit, watch, PlannerError, type Job, type Action } from "@/app/utils/plannerApi";
 
-import { useState } from "react";
+import type { PlaceData, BudgetSummary, PlanResult } from "@/types/itinerary";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import dynamic from "next/dynamic";
 import Navbar from "@/app/components/Navbar";
@@ -20,7 +21,20 @@ const ItineraryMap = dynamic(() => import("@/app/components/ItineraryMap"), {
   loading: () => <div className="skeleton" style={{ height: 500, borderRadius: "var(--radius-lg)" }} />,
 });
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+interface Trip {
+  form: FormData;
+  saved?: Job;
+  active?: Job;
+  chatSession?: string;
+}
+
+const storageKey = "tripi:planner:v1";
+function persist(trip: Trip | null) {
+  try {
+    if (trip) sessionStorage.setItem(storageKey, JSON.stringify(trip));
+    else sessionStorage.removeItem(storageKey);
+  } catch { /* Storage is optional in private browsing. */ }
+}
 
 const EASE_CURVE = [0.4, 0, 0.2, 1] as const;
 
@@ -49,6 +63,7 @@ interface FormData {
   startDate: string;
   endDate: string;
   budget: string;
+  currency: string;
   purpose: string;
   interests: string[];
   dietary: string[];
@@ -57,34 +72,6 @@ interface FormData {
   walkingHours: number;
   accommodation: string;
   hiddenGems: boolean;
-}
-
-interface PlaceData {
-  name: string;
-  lat: number;
-  lon: number;
-  day: number;
-  time: string;
-  category: string;
-  cost: number;
-  cost_usd: number;
-  currency: string;
-  description: string;
-}
-
-interface BudgetBreakdown {
-  accommodation: number;
-  food: number;
-  activities: number;
-  transport: number;
-  miscellaneous: number;
-}
-
-interface BudgetSummary {
-  total_estimated: number;
-  user_budget: number;
-  currency: string;
-  breakdown: BudgetBreakdown;
 }
 
 type Stage = "form" | "loading" | "result";
@@ -103,14 +90,20 @@ export default function PlanPage() {
   const [itinerary, setItinerary] = useState<string>("");
   const [toolCalls, setToolCalls] = useState<string[]>([]);
   const [feedback, setFeedback] = useState("");
-  const [refining, setRefining] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [watching, setWatching] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [notice, setNotice] = useState("");
+  const trip = useRef<Trip | null>(null);
+  const controller = useRef<AbortController | null>(null);
   const [loadingTools, setLoadingTools] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<ResultTab>("itinerary");
 
   // Structured data for Map / Budget / Photos
   const [places, setPlaces] = useState<PlaceData[]>([]);
   const [budgetSummary, setBudgetSummary] = useState<BudgetSummary | null>(null);
-  const [extracting, setExtracting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [dataError, setDataError] = useState("");
 
   const [form, setForm] = useState<FormData>({
     destination: "",
@@ -118,6 +111,7 @@ export default function PlanPage() {
     startDate: "",
     endDate: "",
     budget: "",
+    currency: "USD",
     purpose: "Leisure",
     interests: [],
     dietary: [],
@@ -131,182 +125,190 @@ export default function PlanPage() {
   const toggleChip = (arr: string[], val: string): string[] =>
     arr.includes(val) ? arr.filter((v) => v !== val) : [...arr, val];
 
-  // Extract structured data from itinerary markdown
-  const extractStructuredData = async (itineraryText: string) => {
-    setExtracting(true);
-    try {
-      const res = await fetch(`${API_URL}/api/extract-places`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...guestHeaders(sessionId) },
-        body: JSON.stringify({
-          itinerary: itineraryText,
-          destination: form.destination,
-          budget: form.budget,
-        }),
-      });
+  const applyPlan = (result: PlanResult) => {
+    setItinerary(result.itinerary);
+    setToolCalls(result.sources?.length
+      ? result.sources.map(source => source.tool.replaceAll("_", " ") + " - " + source.status)
+      : result.tool_calls || []);
+    setPlaces(result.structured_data?.places || []);
+    setBudgetSummary(result.structured_data?.budget_summary || null);
+    setDataError(result.extraction_error || "");
+  };
 
-      if (res.ok) {
-        const data = await res.json();
-        setPlaces(data.places || []);
-        setBudgetSummary(data.budget_summary || null);
+  const run = async (action?: Action, body?: object) => {
+    if (controller.current) throw new Error("Please wait for your current request.");
+    const current = trip.current ?? { form };
+    trip.current = current;
+    const request = new AbortController();
+    controller.current = request;
+    const { signal } = request;
+    setBusy(true);
+    setPaused(false);
+    setNotice("");
+    let restoring = false;
+    const progress = (message: string) => setLoadingTools([message]);
+    const display = (job: Job, result: PlanResult) => {
+      applyPlan(result);
+      setSessionId(job.sessionId);
+      setStage("result");
+    };
+    try {
+      if (!action) {
+        setForm(current.form);
+        if (!itinerary && (current.saved || current.active?.action === "generate")) {
+          setStage("loading");
+          progress("Restoring your trip...");
+        }
+        if (current.saved && !itinerary) {
+          setWatching(true);
+          restoring = true;
+          const previous = await watch(current.saved, signal, progress);
+          signal.throwIfAborted();
+          display(current.saved, previous);
+          restoring = false;
+        }
+        if (!current.active) return "";
+      } else {
+        progress("Submitting your request...");
+        current.form = form;
+        const sid = action === "generate" ? undefined : sessionId || current.chatSession;
+        const job = await submit(action, { ...body, session_id: sid }, { signal, sessionId: sid });
+        signal.throwIfAborted();
+        current.active = job;
+        if (action === "chat") current.chatSession = job.sessionId;
+        persist(current);
       }
-    } catch (err) {
-      console.error("Failed to extract structured data:", err);
+      setWatching(true);
+      const job = current.active;
+      const result = await watch(job, signal, progress);
+      signal.throwIfAborted();
+      delete current.active;
+      if (job.action === "chat") {
+        persist(current);
+        if (!action) setNotice(result.itinerary);
+        return result.itinerary;
+      }
+      current.saved = job;
+      persist(current);
+      display(job, result);
+      if (job.action === "refine" && body && "feedback" in body) {
+        const submitted = body.feedback;
+        setFeedback(value => value === submitted ? "" : value);
+      }
+      return "Your itinerary has been updated.";
+    } catch (error) {
+      if (signal.aborted) return "";
+      const message = error instanceof Error ? error.message : "Planning failed. Please try again.";
+      const resume = (restoring || !!current.active) && error instanceof PlannerError && error.transient;
+      if (!resume) {
+        delete current.active;
+        if (restoring) {
+          delete current.saved;
+          delete current.chatSession;
+        }
+      }
+      setStage(stage => stage === "loading" ? "form" : stage);
+      persist(current);
+      setPaused(resume);
+      setNotice(message);
+      if (action === "chat" || action === "refine") return message;
+      return "";
     } finally {
-      setExtracting(false);
+      if (!signal.aborted) {
+        controller.current = null;
+        setBusy(false);
+        setWatching(false);
+      }
     }
   };
 
-  // Poll for async task result from Django + Celery backend
-  const pollForResult = async (taskId: string, sid: string) => {
-    const POLL_INTERVAL = 2000;
-    const MAX_POLLS = 90; // 3 minutes max
-    let polls = 0;
+  const restore = useEffectEvent(() => {
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      if (!raw) return;
+      const saved: Trip = JSON.parse(raw);
+      if (!saved?.form || !Array.isArray(saved.form.interests)) return;
+      trip.current = saved;
+      void run();
+    } catch { /* Ignore unavailable or damaged tab storage. */ }
+  });
 
-    while (polls < MAX_POLLS) {
-      await new Promise((r) => setTimeout(r, POLL_INTERVAL));
-      polls++;
+  useEffect(() => {
+    let mounted = true;
+    queueMicrotask(() => { if (mounted) restore(); });
+    return () => {
+      mounted = false;
+      controller.current?.abort();
+      controller.current = null;
+    };
+  }, []);
 
-      try {
-        const res = await fetch(`${API_URL}/api/tasks/${taskId}/`, { headers: guestHeaders(sid) });
-        if (!res.ok) continue;
+  const pause = () => {
+    controller.current?.abort();
+    controller.current = null;
+    setWatching(false);
+    setBusy(false);
+    setPaused(true);
+    setNotice("Updates paused. The planner can still finish your request.");
+    setStage(stage => stage === "loading" ? "form" : stage);
+  };
 
-        const task = await res.json();
-
-        if (task.status === "completed" && task.result) {
-          setSessionId(sid);
-          setItinerary(task.result.itinerary || "No itinerary was generated. Please try again.");
-          setToolCalls(task.result.tool_calls || []);
-          setStage("result");
-          setActiveTab("itinerary");
-
-          if (task.result.itinerary) {
-            extractStructuredData(task.result.itinerary);
-          }
-          return;
-        }
-
-        if (task.status === "failed") {
-          setItinerary(task.result?.itinerary || `## ⚠️ Agent Error\n\n${task.error || "Unknown error"}`);
-          setStage("result");
-          return;
-        }
-
-        // Still pending/running — update loading tools animation
-        if (polls === 2) setLoadingTools(t => [...t, "📍 Finding attractions…"]);
-        if (polls === 4) setLoadingTools(t => [...t, "💰 Converting currency…"]);
-        if (polls === 6) setLoadingTools(t => [...t, "🔍 Searching the web…"]);
-        if (polls === 8) setLoadingTools(t => [...t, "📚 Checking knowledge base…"]);
-        if (polls === 12) setLoadingTools(t => [...t, "✨ Crafting your itinerary…"]);
-      } catch {
-        // Network error — keep polling
-      }
-    }
-
-    setItinerary("## ⚠️ Timeout\n\nThe agent took too long to respond. Please try again.");
-    setStage("result");
+  const startOver = () => {
+    setWatching(false);
+    controller.current?.abort();
+    controller.current = null;
+    trip.current = null;
+    persist(null);
+    setPaused(false);
+    setBusy(false);
+    setNotice("");
+    setStage("form");
+    setItinerary("");
+    setSessionId("");
+    setFeedback("");
+    setToolCalls([]);
+    setPlaces([]);
+    setBudgetSummary(null);
+    setActiveTab("itinerary");
   };
 
   const handleSubmit = async () => {
-    if (!form.destination || !form.origin || !form.startDate || !form.endDate || !form.budget) return;
-
-    setStage("loading");
-    setLoadingTools(["🌤️ Checking weather…", "🌍 Looking up destination…"]);
-
-    try {
-      const res = await fetch(`${API_URL}/api/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...guestHeaders(sessionId) },
-        body: JSON.stringify({
-          destination: form.destination,
-          origin: form.origin,
-          start_date: form.startDate,
-          end_date: form.endDate,
-          budget: form.budget,
-          duration: Math.max(1, Math.round(
-            (new Date(form.endDate).getTime() - new Date(form.startDate).getTime()) / 86400000
-          )),
-          purpose: form.purpose,
-          interests: form.interests,
-          dietary_preferences: form.dietary,
-          mobility_requirements: form.mobility,
-          accommodation_type: form.accommodation,
-          walking_tolerance: `${form.walkingHours} hours`,
-          hidden_gems_preference: form.hiddenGems,
-          cuisine_preferences: form.cuisines,
-        }),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        setItinerary(`## ⚠️ Backend Error (${res.status})\n\n${errText}\n\nMake sure the Django server is running:\n\`\`\`\ncd backend && python manage.py runserver 0.0.0.0:8000\n\`\`\``);
-        setStage("result");
-        return;
-      }
-
-      const data = await res.json();
-      // Backend returns {session_id, task_id, status: "pending"}
-      // Poll for the result asynchronously
-      rememberGuest(data.session_id, data.guest_token);
-      await pollForResult(data.task_id, data.session_id);
-    } catch (err) {
-      setItinerary(`## ⚠️ Connection Error\n\nCould not connect to the backend at \`${API_URL}\`.\n\nMake sure the Django server is running:\n\`\`\`\ncd backend && python manage.py runserver 0.0.0.0:8000\n\`\`\``);
-      setStage("result");
+    setFormError("");
+    if (busy || paused) return;
+    if (!form.destination.trim() || !form.origin.trim() || !form.startDate || !form.endDate || !form.budget) {
+      setFormError("Enter your origin, destination, dates and budget.");
+      return;
     }
+    const days = (Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000;
+    if (days < 0 || days > 30) {
+      setFormError("Choose an end date within 30 days of the start date.");
+      return;
+    }
+    setDataError("");
+    setStage("loading");
+    setLoadingTools(["Submitting your trip..."]);
+
+    await run("generate", {
+      destination: form.destination,
+      origin: form.origin,
+      start_date: form.startDate,
+      end_date: form.endDate,
+      budget: form.budget,
+      budget_currency: form.currency,
+      purpose: form.purpose,
+      interests: form.interests,
+      dietary_preferences: form.dietary,
+      mobility_requirements: form.mobility,
+      accommodation_type: form.accommodation,
+      walking_tolerance: `${form.walkingHours} hours`,
+      hidden_gems_preference: form.hiddenGems,
+      cuisine_preferences: form.cuisines,
+    });
   };
 
   const handleRefine = async () => {
-    if (!feedback.trim() || !sessionId) return;
-    setRefining(true);
-
-    try {
-      const res = await fetch(`${API_URL}/api/refine`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...guestHeaders(sessionId) },
-        body: JSON.stringify({ session_id: sessionId, feedback }),
-      });
-      const data = await res.json();
-
-      // Backend returns {session_id, task_id, status: "pending"}
-      // Poll for the refined result
-      const POLL_INTERVAL = 2000;
-      const MAX_POLLS = 60;
-      let polls = 0;
-
-      while (polls < MAX_POLLS) {
-        await new Promise((r) => setTimeout(r, POLL_INTERVAL));
-        polls++;
-
-        try {
-          const taskRes = await fetch(`${API_URL}/api/tasks/${data.task_id}/`, { headers: guestHeaders(sessionId) });
-          if (!taskRes.ok) continue;
-
-          const task = await taskRes.json();
-
-          if (task.status === "completed" && task.result) {
-            setItinerary(task.result.itinerary || "No changes were made.");
-            setToolCalls(task.result.tool_calls || []);
-            setFeedback("");
-
-            if (task.result.itinerary) {
-              extractStructuredData(task.result.itinerary);
-            }
-            break;
-          }
-
-          if (task.status === "failed") {
-            setItinerary(task.result?.itinerary || `## ⚠️ Refinement Error\n\n${task.error || "Unknown error"}`);
-            break;
-          }
-        } catch {
-          // Network error — keep polling
-        }
-      }
-    } catch {
-      // Silently handle
-    } finally {
-      setRefining(false);
-    }
+    if (!feedback.trim() || !sessionId || busy || paused) return;
+    await run("refine", { feedback });
   };
 
   return (
@@ -314,6 +316,13 @@ export default function PlanPage() {
       <Navbar />
       <main style={{ paddingTop: 96, minHeight: "100vh" }}>
         <div className="container">
+          {notice && <p role="alert" style={{ whiteSpace: "pre-wrap" }}>{notice}</p>}
+          {busy && stage !== "loading" && <p role="status">{loadingTools[0]}</p>}
+          {watching && <button className="btn btn-ghost" onClick={pause}>Pause updates</button>}
+          {paused && <>
+            <button className="btn btn-primary" onClick={() => void run()}>Resume</button>
+            {!itinerary && <button className="btn btn-ghost" onClick={startOver}>Start Over</button>}
+          </>}
           <AnimatePresence mode="wait">
             {/* ═══════════════ FORM STAGE ═══════════════ */}
             {stage === "form" && (
@@ -389,18 +398,22 @@ export default function PlanPage() {
                       <input
                         type="date"
                         className="input-field"
+                        min={form.startDate}
                         value={form.endDate}
                         onChange={(e) => setForm({ ...form, endDate: e.target.value })}
                       />
                     </div>
                     <div>
-                      <label className="input-label">Budget</label>
-                      <input
-                        className="input-field"
-                        placeholder="e.g. $2,000 or ₹1,50,000"
-                        value={form.budget}
-                        onChange={(e) => setForm({ ...form, budget: e.target.value })}
-                      />
+                      <label className="input-label" htmlFor="trip-budget">Budget</label>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <select aria-label="Budget currency" className="input-field" style={{ width: 105 }}
+                          value={form.currency} onChange={e => setForm({ ...form, currency: e.target.value })}>
+                          {["USD", "INR", "EUR", "GBP", "JPY", "CAD", "AUD", "SGD", "AED", "CHF", "THB", "NZD"].map(code =>
+                            <option key={code} value={code}>{code}</option>)}
+                        </select>
+                        <input id="trip-budget" className="input-field" inputMode="decimal" placeholder="2,000"
+                          value={form.budget} onChange={e => setForm({ ...form, budget: e.target.value })} />
+                      </div>
                     </div>
                     <div>
                       <label className="input-label">Purpose</label>
@@ -514,7 +527,8 @@ export default function PlanPage() {
                 </div>
 
                 {/* ── Submit ── */}
-                <button className="btn btn-primary btn-lg btn-full" onClick={handleSubmit}>
+                {formError && <p role="alert">{formError}</p>}
+                <button className="btn btn-primary btn-lg btn-full" disabled={busy || paused} onClick={handleSubmit}>
                   ✨ Generate My Itinerary
                 </button>
                 <div style={{ height: 64 }} />
@@ -557,14 +571,14 @@ export default function PlanPage() {
                     Crafting Your Itinerary
                   </h2>
                   <p className="body-md" style={{ color: "var(--muted)" }}>
-                    Our AI agents are gathering real-time data…
+                    You can refresh this tab to check on your trip.
                   </p>
                 </div>
 
                 {/* Tool Activity Feed */}
                 <div className="glass-card" style={{ width: "100%", maxWidth: 400 }}>
                   <div className="label-sm" style={{ color: "var(--secondary)", marginBottom: 16 }}>
-                    Agent Activity
+                    Planner status
                   </div>
                   {loadingTools.map((tool, i) => (
                     <motion.div
@@ -619,7 +633,7 @@ export default function PlanPage() {
                   {/* Chips */}
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
                     {[
-                      ["Budget", form.budget],
+                      ["Budget", form.currency + " " + form.budget],
                       ["From", form.origin],
                       ["Stay", form.accommodation],
                       ["Walking", `${form.walkingHours} hrs/day`],
@@ -632,6 +646,9 @@ export default function PlanPage() {
                 </div>
 
                 {/* ── Tab Bar ── */}
+                <p role="status" className="body-md" style={{ marginBottom: 12 }}>
+                  {dataError || (budgetSummary ? "Map locations and costs are AI estimates. Confirm details before booking." : "")}
+                </p>
                 <div className="tab-bar">
                   {TAB_CONFIG.map((tab) => (
                     <button
@@ -641,20 +658,6 @@ export default function PlanPage() {
                     >
                       <span style={{ fontSize: 16 }}>{tab.icon}</span>
                       {tab.label}
-                      {tab.key !== "itinerary" && extracting && (
-                        <motion.span
-                          animate={{ opacity: [1, 0.3, 1] }}
-                          transition={{ repeat: Infinity, duration: 1 }}
-                          style={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: "50%",
-                            background: "var(--secondary)",
-                            display: "inline-block",
-                            marginLeft: 4,
-                          }}
-                        />
-                      )}
                     </button>
                   ))}
                 </div>
@@ -732,25 +735,7 @@ export default function PlanPage() {
                           transition={{ duration: 0.25 }}
                         >
                           {places.length > 0 ? (
-                            <ItineraryMap places={places} destination={form.destination} />
-                          ) : extracting ? (
-                            <div className="glass-card" style={{ padding: 48, textAlign: "center" }}>
-                              <motion.div
-                                animate={{ rotate: 360 }}
-                                transition={{ repeat: Infinity, duration: 1.5, ease: "linear" }}
-                                style={{
-                                  width: 40,
-                                  height: 40,
-                                  borderRadius: "50%",
-                                  border: "3px solid var(--outline)",
-                                  borderTopColor: "var(--primary)",
-                                  margin: "0 auto 16px",
-                                }}
-                              />
-                              <p className="body-md" style={{ color: "var(--muted)" }}>
-                                Extracting locations from your itinerary…
-                              </p>
-                            </div>
+                            <ItineraryMap key={JSON.stringify(places)} places={places} destination={form.destination} />
                           ) : (
                             <div className="glass-card" style={{ padding: 48, textAlign: "center" }}>
                               <div style={{ fontSize: 48, marginBottom: 16 }}>🗺️</div>
@@ -774,24 +759,6 @@ export default function PlanPage() {
                         >
                           {budgetSummary && budgetSummary.total_estimated > 0 ? (
                             <BudgetTracker budget={budgetSummary} />
-                          ) : extracting ? (
-                            <div className="glass-card" style={{ padding: 48, textAlign: "center" }}>
-                              <motion.div
-                                animate={{ rotate: 360 }}
-                                transition={{ repeat: Infinity, duration: 1.5, ease: "linear" }}
-                                style={{
-                                  width: 40,
-                                  height: 40,
-                                  borderRadius: "50%",
-                                  border: "3px solid var(--outline)",
-                                  borderTopColor: "var(--primary)",
-                                  margin: "0 auto 16px",
-                                }}
-                              />
-                              <p className="body-md" style={{ color: "var(--muted)" }}>
-                                Analyzing budget breakdown…
-                              </p>
-                            </div>
                           ) : (
                             <div className="glass-card" style={{ padding: 48, textAlign: "center" }}>
                               <div style={{ fontSize: 48, marginBottom: 16 }}>💰</div>
@@ -827,11 +794,16 @@ export default function PlanPage() {
                         Export & Share
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {activeTab !== "itinerary" && (
+                          <div hidden>
+                            <div data-export-content><ReactMarkdown>{itinerary}</ReactMarkdown></div>
+                          </div>
+                        )}
                         <PdfExport
                           destination={form.destination}
                           startDate={form.startDate}
                           endDate={form.endDate}
-                          budget={form.budget}
+                          budget={form.currency + " " + form.budget}
                         />
                         <button
                           className="btn btn-secondary btn-full"
@@ -850,7 +822,7 @@ export default function PlanPage() {
                     {toolCalls.length > 0 && (
                       <div className="glass-card">
                         <div className="label-sm" style={{ color: "var(--secondary)", marginBottom: 12 }}>
-                          AI Tools Used
+                          Data sources
                         </div>
                         {toolCalls.map((tool, i) => (
                           <div
@@ -864,7 +836,7 @@ export default function PlanPage() {
                               color: "var(--on-surface-variant)",
                             }}
                           >
-                            <span style={{ color: "var(--secondary)" }}>✓</span>
+
                             {tool}
                           </div>
                         ))}
@@ -898,9 +870,9 @@ export default function PlanPage() {
                       <button
                         className="btn btn-primary btn-full"
                         onClick={handleRefine}
-                        disabled={refining}
+                        disabled={busy || paused}
                       >
-                        {refining ? "Refining…" : "Refine ✨"}
+                        {busy ? "Refining…" : "Refine ✨"}
                       </button>
                     </div>
 
@@ -908,15 +880,7 @@ export default function PlanPage() {
                     <div style={{ display: "flex", gap: 8 }}>
                       <button
                         className="btn btn-ghost"
-                        onClick={() => {
-                          setStage("form");
-                          setItinerary("");
-                          setSessionId("");
-                          setToolCalls([]);
-                          setPlaces([]);
-                          setBudgetSummary(null);
-                          setActiveTab("itinerary");
-                        }}
+                        onClick={startOver}
                         style={{ flex: 1 }}
                       >
                         ← Start Over
@@ -936,10 +900,9 @@ export default function PlanPage() {
         sessionId={sessionId}
         destination={form.destination}
         itinerary={itinerary}
-        onItineraryUpdated={(newItinerary) => {
-          setItinerary(newItinerary);
-          extractStructuredData(newItinerary);
-        }}
+        key={sessionId}
+        disabled={busy || paused}
+        onRequest={run}
       />
     </>
   );

@@ -1,5 +1,7 @@
 "use client";
 
+import { useHydrated } from "./useHydrated";
+
 import { useState, useCallback, useRef, useEffect } from "react";
 
 /* ═══════════════════════════════════════════════════════════
@@ -138,7 +140,7 @@ export function useTTS(options: UseTTSOptions = {}): UseTTSReturn {
     onBoundary,
   } = options;
 
-  const isSupported = typeof window !== "undefined" && "speechSynthesis" in window;
+  const isSupported = useHydrated() && "speechSynthesis" in window;
 
   const [status, setStatus] = useState<TTSStatus>("idle");
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -209,7 +211,7 @@ export function useTTS(options: UseTTSOptions = {}): UseTTSReturn {
   }, [voices, voiceName, language]);
 
   /** Speak the next chunk from the queue */
-  const speakNext = useCallback(() => {
+  const speakNext = useCallback(function speakNext() {
     if (!isSupported) return;
     if (queueRef.current.length === 0) {
       isSpeakingRef.current = false;

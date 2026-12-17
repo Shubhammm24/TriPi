@@ -45,3 +45,76 @@ test("storage denial still permits guest requests within the current page", () =
   access.rememberGuest("first", "secret");
   assert.equal(access.guestHeaders("first")["X-Guest-Token"], "secret");
 });
+
+function planner(fetch, timers = {}) {
+  const access = loadUtility("sessionAccess");
+  access.rememberGuest("trip", "secret");
+  return loadUtility("plannerApi", {
+    require: () => access,
+    process: { env: {} },
+    AbortSignal, fetch, setTimeout, clearTimeout, ...timers,
+  });
+}
+
+const job = { action: "generate", taskId: "job", sessionId: "trip" };
+
+test("watch backs off and respects Retry-After without repeating a POST", async () => {
+  const waits = [];
+  const replies = [
+    Response.json({}, { status: 429, headers: { "Retry-After": "10" } }),
+    Response.json({ status: "retrying" }),
+    Response.json({ status: "completed", result: { itinerary: "Kyoto" } }),
+  ];
+  const requests = [];
+  const api = planner(async (url, options) => {
+    requests.push({ url, ...options });
+    return replies.shift();
+  }, { setTimeout(fn, ms) { waits.push(ms); queueMicrotask(fn); } });
+  const result = await api.watch(job, new AbortController().signal, () => {});
+  assert.equal(result.itinerary, "Kyoto");
+  assert.deepEqual(waits, [10000, 3000]);
+  assert.equal(requests.length, 3);
+  for (const req of requests) {
+    assert.equal(req.method, "GET");
+    assert.equal(req.headers["X-Guest-Token"], "secret");
+    assert.ok(req.url.endsWith("/api/tasks/job/"));
+  }
+});
+
+test("access errors, failed tasks and invalid results stop immediately", async () => {
+  for (const response of [
+    Response.json({}, { status: 403 }),
+    Response.json({ status: "failed", error: "Try again" }),
+    Response.json({ status: "completed", result: null }),
+  ]) {
+    let calls = 0;
+    const api = planner(async () => { calls++; return response; });
+    await assert.rejects(api.watch(job, new AbortController().signal, () => {}),
+      error => error instanceof api.PlannerError && !error.transient);
+    assert.equal(calls, 1);
+  }
+});
+
+test("pausing cancels the scheduled check and an expired watch is resumable", async () => {
+  const ctrl = new AbortController();
+  let calls = 0;
+  const api = planner(async () => { calls++; return Response.json({ status: "running" }); });
+  await assert.rejects(api.watch(job, ctrl.signal, () => queueMicrotask(() => ctrl.abort())),
+    { name: "AbortError" });
+  await assert.rejects(api.watch(job, new AbortController().signal, () => {}, undefined, 0),
+    error => error.transient === true);
+  assert.equal(calls, 1);
+});
+
+test("bearer authorization takes precedence over guest credentials", async () => {
+  let headers;
+  const api = planner(async (_, options) => {
+    headers = options.headers;
+    return Response.json({ session_id: "trip", task_id: "job" });
+  });
+  await api.submit("refine", { feedback: "add lunch" }, {
+    sessionId: "trip", accessToken: "user-token", signal: new AbortController().signal,
+  });
+  assert.equal(headers.Authorization, "Bearer user-token");
+  assert.equal(headers["X-Guest-Token"], undefined);
+});

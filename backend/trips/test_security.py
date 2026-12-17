@@ -141,10 +141,10 @@ def test_input_limits_reject_before_dispatch_and_release_lease(client, dispatch)
 
 @override_settings(AI_REQUESTS_PER_DAY=1)
 def test_extraction_uses_ai_quota_and_releases_sync_lease(client):
-    with patch("trips.views._get_extract_llm") as llm:
+    with patch("trips.extraction.ChatGoogleGenerativeAI") as llm:
         llm.return_value.invoke.return_value.content = '{"places": [], "budget_summary": {}}'
-        payload = {"itinerary": "A trip", "destination": "Paris"}
-        assert client.post("/api/extract-places", payload, format="json").status_code == 200
+        payload = {"itinerary": "A trip", "destination": "Paris", "budget": "$500"}
+        assert client.post("/api/extract-places", payload, format="json").status_code == 502
         assert AILease.objects.count() == 0
         assert client.post("/api/extract-places", payload, format="json").status_code == 429
         assert llm.return_value.invoke.call_count == 1

@@ -219,7 +219,7 @@ function condenseItineraryForVoice(
   });
 
   // Compose natural spoken audio summary
-  let spokenIntro = `Here are your ${destName.trim()} highlights: `;
+  const spokenIntro = `Here are your ${destName.trim()} highlights: `;
   const spokenDays = daySummaries
     .map((d) => `Day ${d.dayNum}, ${d.text.split("—")[0].trim()}`)
     .slice(0, 4)

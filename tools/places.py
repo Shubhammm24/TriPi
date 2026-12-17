@@ -61,9 +61,10 @@ def places_search(destination: str, category: str = "attractions") -> str:
         tag_parts = tag_query.split("|")
         node_queries = []
         for tag in tag_parts:
-            key, value = tag.split("~")
+            key, _, value = tag.partition("~")
+            selector = f'["{key}"="{value}"]' if value else f'["{key}"]'
             node_queries.append(
-                f'node["{key}"="{value}"](around:5000,{lat},{lon});'
+                f'node{selector}(around:5000,{lat},{lon});'
             )
         overpass_query = f"""
         [out:json][timeout:10];
@@ -113,7 +114,7 @@ def places_search(destination: str, category: str = "attractions") -> str:
                 lines.append(f"     {' | '.join(detail_parts)}")
             lines.append("")
 
-        return "\n".join(lines)
+        return "[live] " + "\n".join(lines)
 
     except Exception as e:
         return (

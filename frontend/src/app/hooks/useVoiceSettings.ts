@@ -124,17 +124,21 @@ export function useVoiceSettings() {
 
   // Load from localStorage on mount
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        setSettings({ ...DEFAULT_VOICE_SETTINGS, ...parsed });
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const stored = localStorage.getItem(STORAGE_KEY);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          setSettings({ ...DEFAULT_VOICE_SETTINGS, ...parsed });
+        }
+      } catch {
+        // Fallback to defaults
+      } finally {
+        setIsLoaded(true);
       }
-    } catch {
-      // Fallback to defaults
-    } finally {
-      setIsLoaded(true);
-    }
+    });
 
     const handleSync = (e: Event) => {
       const customEvent = e as CustomEvent<VoiceSettingsState>;
@@ -144,7 +148,10 @@ export function useVoiceSettings() {
     };
 
     window.addEventListener(SETTINGS_CHANGE_EVENT, handleSync);
-    return () => window.removeEventListener(SETTINGS_CHANGE_EVENT, handleSync);
+    return () => {
+      active = false;
+      window.removeEventListener(SETTINGS_CHANGE_EVENT, handleSync);
+    };
   }, []);
 
   // Update settings and broadcast

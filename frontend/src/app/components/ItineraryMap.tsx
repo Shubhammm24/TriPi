@@ -3,7 +3,7 @@
 import { escapeHtml } from "@/app/utils/escapeHtml";
 
 import { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 
 interface Place {
   name: string;
@@ -12,8 +12,7 @@ interface Place {
   day: number;
   time: string;
   category: string;
-  cost: number;
-  cost_usd: number;
+  cost: number | null;
   currency: string;
   description: string;
 }
@@ -47,24 +46,19 @@ const CATEGORY_ICONS: Record<string, string> = {
 
 export default function ItineraryMap({ places, destination }: ItineraryMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<any>(null);
-  const [activeDays, setActiveDays] = useState<Set<number>>(new Set());
-  const [isClient, setIsClient] = useState(false);
-
-  // Get unique days
+  const mapInstanceRef = useRef<import("leaflet").Map | null>(null);
   const days = [...new Set(places.map((p) => p.day))].sort((a, b) => a - b);
+  const [activeDays, setActiveDays] = useState(() => new Set(days));
 
   useEffect(() => {
-    setIsClient(true);
-    setActiveDays(new Set(days));
-  }, []);
-
-  useEffect(() => {
-    if (!isClient || !mapRef.current || places.length === 0) return;
+    if (!mapRef.current || places.length === 0) return;
+    let disposed = false;
 
     // Dynamically import leaflet (SSR-safe)
     const initMap = async () => {
       const L = (await import("leaflet")).default;
+
+      if (disposed || !mapRef.current) return;
 
       // Import leaflet CSS
       if (!document.querySelector('link[href*="leaflet.css"]')) {
@@ -97,8 +91,8 @@ export default function ItineraryMap({ places, destination }: ItineraryMapProps)
       // Add zoom control to bottom-right
       L.control.zoom({ position: "bottomright" }).addTo(map);
 
-      const markers: any[] = [];
-      const dayGroups: Record<number, any[]> = {};
+      const markers: import("leaflet").Marker[] = [];
+      const dayGroups: Record<number, import("leaflet").LatLngTuple[]> = {};
 
       // Filter places by active days
       const filteredPlaces = places.filter((p) => activeDays.has(p.day));
@@ -132,8 +126,8 @@ export default function ItineraryMap({ places, destination }: ItineraryMapProps)
         const marker = L.marker([place.lat, place.lon], { icon: markerIcon });
 
         // Popup content
-        const costStr = place.cost > 0
-          ? `<br/><span style="color:#4cd7f6">💰 ${escapeHtml(place.currency)} ${escapeHtml(place.cost.toLocaleString())}${place.cost_usd > 0 ? ` (~$${escapeHtml(place.cost_usd)})` : ""}</span>`
+        const costStr = place.cost != null && place.cost > 0
+          ? `<br/><span style="color:#4cd7f6">💰 ${escapeHtml(place.currency)} ${escapeHtml(place.cost.toLocaleString())}</span>`
           : "";
 
         marker.bindPopup(
@@ -181,12 +175,13 @@ export default function ItineraryMap({ places, destination }: ItineraryMapProps)
     initMap();
 
     return () => {
+      disposed = true;
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
       }
     };
-  }, [isClient, places, activeDays]);
+  }, [places, activeDays]);
 
   const toggleDay = (day: number) => {
     setActiveDays((prev) => {
@@ -199,12 +194,6 @@ export default function ItineraryMap({ places, destination }: ItineraryMapProps)
       return next;
     });
   };
-
-  if (!isClient) {
-    return (
-      <div className="map-container skeleton" style={{ height: 500 }} />
-    );
-  }
 
   return (
     <motion.div
@@ -245,6 +234,7 @@ export default function ItineraryMap({ places, destination }: ItineraryMapProps)
 
       {/* Map */}
       <div
+        aria-label={destination + " itinerary map"}
         ref={mapRef}
         className="map-container"
         style={{

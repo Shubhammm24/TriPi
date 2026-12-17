@@ -2,7 +2,7 @@
 
 import { useState, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useTTS, TTSStatus } from "@/app/hooks/useTTS";
+import { useTTS } from "@/app/hooks/useTTS";
 import { useVoiceSettings } from "@/app/hooks/useVoiceSettings";
 import VoiceSettings from "@/app/components/VoiceSettings";
 
@@ -38,7 +38,6 @@ export default function VoicePlayer({ markdown, inline = false }: VoicePlayerPro
     pause,
     resume,
     stop,
-    togglePause,
     currentText,
   } = useTTS({
     rate: selectedSpeed,

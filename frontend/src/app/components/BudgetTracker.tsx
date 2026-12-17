@@ -29,28 +29,24 @@ const CATEGORIES: { key: keyof BudgetBreakdown; label: string; icon: string; col
   { key: "miscellaneous", label: "Miscellaneous", icon: "📦", color: "#64748b" },
 ];
 
-function DonutChart({ breakdown, total }: { breakdown: BudgetBreakdown; total: number }) {
+function DonutChart({ breakdown, total, money }: { breakdown: BudgetBreakdown; total: number; money: (amount: number) => string }) {
   const size = 200;
   const strokeWidth = 28;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const center = size / 2;
 
-  let cumulativeOffset = 0;
 
   const segments = CATEGORIES.map((cat) => {
     const value = breakdown[cat.key] || 0;
     const percentage = total > 0 ? value / total : 0;
     const dashLength = percentage * circumference;
-    const dashOffset = circumference - cumulativeOffset;
-    cumulativeOffset += dashLength;
 
     return {
       ...cat,
       value,
       percentage,
       dashLength,
-      dashOffset,
     };
   }).filter((s) => s.value > 0);
 
@@ -101,7 +97,7 @@ function DonutChart({ breakdown, total }: { breakdown: BudgetBreakdown; total: n
         }}
       >
         <span style={{ fontSize: 22, fontWeight: 700, fontFamily: "var(--font-headline)", color: "var(--on-surface)" }}>
-          ${total.toLocaleString()}
+          {money(total)}
         </span>
         <span style={{ fontSize: 11, color: "var(--muted)", fontFamily: "var(--font-label)" }}>
           ESTIMATED
@@ -113,13 +109,14 @@ function DonutChart({ breakdown, total }: { breakdown: BudgetBreakdown; total: n
 
 export default function BudgetTracker({ budget }: BudgetTrackerProps) {
   const { total_estimated, user_budget, breakdown } = budget;
+  const money = new Intl.NumberFormat(undefined, { style: "currency", currency: budget.currency }).format;
   const percentage = user_budget > 0 ? (total_estimated / user_budget) * 100 : 0;
   const isOverBudget = percentage > 100;
   const isWarning = percentage > 85 && percentage <= 100;
   const barColor = isOverBudget ? "#ef4444" : isWarning ? "#f59e0b" : "#10b981";
   const statusLabel = isOverBudget
-    ? `$${(total_estimated - user_budget).toLocaleString()} over budget`
-    : `$${(user_budget - total_estimated).toLocaleString()} remaining`;
+    ? `${money(total_estimated - user_budget)} over budget`
+    : `${money(user_budget - total_estimated)} remaining`;
   const statusIcon = isOverBudget ? "🔴" : isWarning ? "🟡" : "🟢";
 
   return (
@@ -134,13 +131,13 @@ export default function BudgetTracker({ budget }: BudgetTrackerProps) {
         <div className="glass-card" style={{ textAlign: "center", padding: 20 }}>
           <div className="label-sm" style={{ color: "var(--muted)", marginBottom: 8 }}>Your Budget</div>
           <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "var(--font-headline)", color: "var(--on-surface)" }}>
-            ${user_budget.toLocaleString()}
+            {money(user_budget)}
           </div>
         </div>
         <div className="glass-card" style={{ textAlign: "center", padding: 20 }}>
           <div className="label-sm" style={{ color: "var(--muted)", marginBottom: 8 }}>Estimated Cost</div>
           <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "var(--font-headline)", color: "var(--primary)" }}>
-            ${total_estimated.toLocaleString()}
+            {money(total_estimated)}
           </div>
         </div>
         <div className="glass-card" style={{ textAlign: "center", padding: 20 }}>
@@ -192,16 +189,16 @@ export default function BudgetTracker({ budget }: BudgetTrackerProps) {
           )}
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, fontSize: 12, color: "var(--muted)" }}>
-          <span>$0</span>
+          <span>{money(0)}</span>
           <span style={{ fontWeight: 600, color: barColor }}>{percentage.toFixed(0)}% used</span>
-          <span>${user_budget.toLocaleString()}</span>
+          <span>{money(user_budget)}</span>
         </div>
       </div>
 
       {/* Donut + Category List */}
       <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: 32, alignItems: "center" }}>
         <div className="glass-card" style={{ padding: 24 }}>
-          <DonutChart breakdown={breakdown} total={total_estimated} />
+          <DonutChart breakdown={breakdown} total={total_estimated} money={money} />
         </div>
 
         <div className="glass-card" style={{ padding: 24 }}>
@@ -230,7 +227,7 @@ export default function BudgetTracker({ budget }: BudgetTrackerProps) {
                 <div style={{ flex: 1 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
                     <span style={{ fontSize: 14, fontWeight: 500, color: "var(--on-surface)" }}>{cat.label}</span>
-                    <span style={{ fontSize: 14, fontWeight: 600, color: cat.color }}>${value.toLocaleString()}</span>
+                    <span style={{ fontSize: 14, fontWeight: 600, color: cat.color }}>{money(value)}</span>
                   </div>
                   <div style={{ height: 4, borderRadius: 2, background: "var(--surface-high)" }}>
                     <motion.div

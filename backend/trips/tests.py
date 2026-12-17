@@ -1,4 +1,4 @@
-"""Tests for the trips app.
+r"""Tests for the trips app.
 
 Uses pytest-django. Mock the LLM — do not make real API calls in tests.
 
@@ -71,8 +71,8 @@ def alice_session(user_a):
         session=session,
         budget="$2000",
         duration=5,
-        start_date="2026-01-10",
-        end_date="2026-01-15",
+        start_date="2099-01-10",
+        end_date="2099-01-15",
         origin="New York",
         destination="Tokyo",
     )
@@ -125,8 +125,8 @@ class TestGenerateEndpoint:
         payload = {
             "destination": "Tokyo",
             "origin": "New York",
-            "start_date": "2026-01-10",
-            "end_date": "2026-01-15",
+            "start_date": "2099-01-10",
+            "end_date": "2099-01-15",
             "budget": "$2000",
             "duration": 5,
             "purpose": "Leisure",
@@ -229,7 +229,7 @@ class TestSerializerValidation:
         assert not serializer.is_valid()
         # These fields are required
         assert "budget" in serializer.errors
-        assert "duration" in serializer.errors
+        assert "start_date" in serializer.errors
         assert "destination" in serializer.errors
 
     def test_generate_serializer_valid_input(self):
@@ -237,8 +237,8 @@ class TestSerializerValidation:
         serializer = GenerateRequestSerializer(data={
             "budget": "$1500",
             "duration": 3,
-            "start_date": "2026-03-01",
-            "end_date": "2026-03-04",
+            "start_date": "2099-03-01",
+            "end_date": "2099-03-04",
             "origin": "London",
             "destination": "Paris",
         })
@@ -249,8 +249,8 @@ class TestSerializerValidation:
         serializer = GenerateRequestSerializer(data={
             "budget": "$1500",
             "duration": 0,
-            "start_date": "2026-03-01",
-            "end_date": "2026-03-04",
+            "start_date": "2099-03-01",
+            "end_date": "2099-03-04",
             "origin": "London",
             "destination": "Paris",
         })

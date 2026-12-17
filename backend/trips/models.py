@@ -30,7 +30,8 @@ import uuid
 from django.utils import timezone
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+from datetime import timedelta
 
 
 class AdmissionBucket(models.Model):
@@ -110,7 +111,9 @@ class TripPreferences(models.Model):
         on_delete=models.CASCADE,
         related_name="preferences",
     )
-    budget = models.CharField(max_length=100)
+    budget = models.CharField(max_length=100)  # Legacy display string
+    budget_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    budget_currency = models.CharField(max_length=3, blank=True, default="")
     duration = models.PositiveIntegerField()
     start_date = models.CharField(max_length=30)
     end_date = models.CharField(max_length=30)
@@ -223,7 +226,7 @@ class Message(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
-        ordering = ["created_at", "id"]
+        ordering = ["created_at", "-role", "id"]  # User before assistant on clock ties.
         constraints = [models.UniqueConstraint(fields=["task", "role"], name="unique_task_message_role")]
 
     def __str__(self):
@@ -312,11 +315,23 @@ class AgentTask(models.Model):
         blank=True,
         help_text="Total tokens consumed (prompt + completion) if available.",
     )
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
     completed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+        # UUID ordering is random. Serialize submissions even on coarse system clocks.
+        with transaction.atomic():
+            Session.objects.select_for_update().get(pk=self.session_id)
+            latest = AgentTask.objects.filter(session_id=self.session_id).order_by(
+                "-created_at").values_list("created_at", flat=True).first()
+            if latest and self.created_at <= latest:
+                self.created_at = latest + timedelta(microseconds=1)
+            return super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Task {self.id} [{self.status}] for {self.session_id}"

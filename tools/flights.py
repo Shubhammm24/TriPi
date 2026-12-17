@@ -60,9 +60,7 @@ def flight_search(origin: str, destination: str, date: str) -> str:
 
         for i, offer in enumerate(flights[:5], 1):
             price = offer.get("price", "?")
-            duration = offer.get("total_duration", 0) / 60  # total duration in minutes
-            duration_hrs = int(duration // 60)
-            duration_mins = int(duration % 60)
+            duration_hrs, duration_mins = divmod(int(offer["total_duration"]), 60)
             duration_str = f"{duration_hrs}h {duration_mins}m"
             
             legs = offer.get("flights", [])
@@ -81,7 +79,7 @@ def flight_search(origin: str, destination: str, date: str) -> str:
             lines.append(f"     Price: ${price}")
             lines.append("")
 
-        return "\n".join(lines)
+        return "[live] " + "\n".join(lines)
 
-    except Exception as e:
-        return f"Flight search error: {str(e)}"
+    except Exception:
+        return "Flight prices unavailable. Label any fallback as an estimate."
