@@ -1,5 +1,7 @@
 "use client";
 
+import { guestHeaders, rememberGuest } from "@/app/utils/sessionAccess";
+
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import dynamic from "next/dynamic";
@@ -135,7 +137,7 @@ export default function PlanPage() {
     try {
       const res = await fetch(`${API_URL}/api/extract-places`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...guestHeaders(sessionId) },
         body: JSON.stringify({
           itinerary: itineraryText,
           destination: form.destination,
@@ -166,7 +168,7 @@ export default function PlanPage() {
       polls++;
 
       try {
-        const res = await fetch(`${API_URL}/api/tasks/${taskId}/`);
+        const res = await fetch(`${API_URL}/api/tasks/${taskId}/`, { headers: guestHeaders(sid) });
         if (!res.ok) continue;
 
         const task = await res.json();
@@ -214,7 +216,7 @@ export default function PlanPage() {
     try {
       const res = await fetch(`${API_URL}/api/generate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...guestHeaders(sessionId) },
         body: JSON.stringify({
           destination: form.destination,
           origin: form.origin,
@@ -245,6 +247,7 @@ export default function PlanPage() {
       const data = await res.json();
       // Backend returns {session_id, task_id, status: "pending"}
       // Poll for the result asynchronously
+      rememberGuest(data.session_id, data.guest_token);
       await pollForResult(data.task_id, data.session_id);
     } catch (err) {
       setItinerary(`## ⚠️ Connection Error\n\nCould not connect to the backend at \`${API_URL}\`.\n\nMake sure the Django server is running:\n\`\`\`\ncd backend && python manage.py runserver 0.0.0.0:8000\n\`\`\``);
@@ -259,7 +262,7 @@ export default function PlanPage() {
     try {
       const res = await fetch(`${API_URL}/api/refine`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...guestHeaders(sessionId) },
         body: JSON.stringify({ session_id: sessionId, feedback }),
       });
       const data = await res.json();
@@ -275,7 +278,7 @@ export default function PlanPage() {
         polls++;
 
         try {
-          const taskRes = await fetch(`${API_URL}/api/tasks/${data.task_id}/`);
+          const taskRes = await fetch(`${API_URL}/api/tasks/${data.task_id}/`, { headers: guestHeaders(sessionId) });
           if (!taskRes.ok) continue;
 
           const task = await taskRes.json();

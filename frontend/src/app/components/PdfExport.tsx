@@ -1,5 +1,7 @@
 "use client";
 
+import { escapeHtml } from "@/app/utils/escapeHtml";
+
 import { useRef, useCallback } from "react";
 
 interface PdfExportProps {
@@ -40,11 +42,11 @@ export default function PdfExport({ destination, startDate, endDate, budget }: P
             TriPi Itinerary
           </h1>
           <h2 style="font-size: 28px; font-weight: 600; color: #1a1a2e; margin-bottom: 32px;">
-            ${destination}
+            ${escapeHtml(destination)}
           </h2>
           <div style="display: inline-flex; gap: 24px; font-size: 14px; color: #64748b; margin-bottom: 48px;">
-            <span>📅 ${startDate} → ${endDate}</span>
-            <span>💰 ${budget}</span>
+            <span>📅 ${escapeHtml(startDate)} → ${escapeHtml(endDate)}</span>
+            <span>💰 ${escapeHtml(budget)}</span>
           </div>
           <div style="margin-top: 64px; padding-top: 24px; border-top: 2px solid #e2e8f0;">
             <p style="font-size: 12px; color: #94a3b8;">

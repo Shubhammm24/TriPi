@@ -24,53 +24,53 @@ from trips.models import AgentTask, Itinerary, Message, Session, TripPreferences
 class GenerateRequestSerializer(serializers.Serializer):
     """Validates POST /api/generate — identical fields to the old GenerateRequest."""
 
-    budget = serializers.CharField()
-    duration = serializers.IntegerField(min_value=1)
-    start_date = serializers.CharField()
-    end_date = serializers.CharField()
-    origin = serializers.CharField()
-    destination = serializers.CharField()
-    purpose = serializers.CharField(default="Leisure")
-    interests = serializers.ListField(child=serializers.CharField(), default=list)
+    budget = serializers.CharField(max_length=100)
+    duration = serializers.IntegerField(min_value=1, max_value=30)
+    start_date = serializers.CharField(max_length=30)
+    end_date = serializers.CharField(max_length=30)
+    origin = serializers.CharField(max_length=200)
+    destination = serializers.CharField(max_length=200)
+    purpose = serializers.CharField(default="Leisure", max_length=50)
+    interests = serializers.ListField(child=serializers.CharField(max_length=100), default=list, max_length=20)
     dietary_preferences = serializers.ListField(
-        child=serializers.CharField(), default=list
+        child=serializers.CharField(max_length=100), default=list, max_length=20
     )
     mobility_requirements = serializers.CharField(
-        required=False, default="", allow_blank=True
+        required=False, default="", allow_blank=True, max_length=200
     )
     accommodation_type = serializers.CharField(
-        required=False, default="", allow_blank=True
+        required=False, default="", allow_blank=True, max_length=100
     )
     walking_tolerance = serializers.CharField(
-        required=False, default="", allow_blank=True
+        required=False, default="", allow_blank=True, max_length=50
     )
     hidden_gems_preference = serializers.BooleanField(default=False)
     cuisine_preferences = serializers.ListField(
-        child=serializers.CharField(), default=list
+        child=serializers.CharField(max_length=100), default=list, max_length=20
     )
-    amenities = serializers.ListField(child=serializers.CharField(), default=list)
+    amenities = serializers.ListField(child=serializers.CharField(max_length=100), default=list, max_length=20)
 
 
 class RefineRequestSerializer(serializers.Serializer):
     """Validates POST /api/refine."""
 
     session_id = serializers.UUIDField()
-    feedback = serializers.CharField()
+    feedback = serializers.CharField(max_length=4000)
 
 
 class ChatRequestSerializer(serializers.Serializer):
     """Validates POST /api/chat."""
 
     session_id = serializers.UUIDField(required=False, allow_null=True)
-    message = serializers.CharField()
+    message = serializers.CharField(max_length=4000)
 
 
 class ExtractRequestSerializer(serializers.Serializer):
     """Validates POST /api/extract-places."""
 
-    itinerary = serializers.CharField()
-    destination = serializers.CharField()
-    budget = serializers.CharField(default="", allow_blank=True)
+    itinerary = serializers.CharField(max_length=40000)
+    destination = serializers.CharField(max_length=200)
+    budget = serializers.CharField(default="", allow_blank=True, max_length=100)
 
 
 # ---------------------------------------------------------------------------
@@ -81,6 +81,7 @@ class ExtractRequestSerializer(serializers.Serializer):
 class TaskCreatedSerializer(serializers.Serializer):
     """Response for generate/refine/chat — returns IDs for polling."""
 
+    guest_token = serializers.CharField(required=False, allow_null=True)
     session_id = serializers.UUIDField()
     task_id = serializers.UUIDField()
     status = serializers.CharField(default="pending")
@@ -92,6 +93,7 @@ class ItineraryResponseSerializer(serializers.Serializer):
     This is what TaskStatusView returns inside result when status=completed.
     """
 
+    task_type = serializers.CharField(required=False)
     session_id = serializers.UUIDField()
     itinerary = serializers.CharField()
     tool_calls = serializers.ListField(child=serializers.CharField(), default=list)

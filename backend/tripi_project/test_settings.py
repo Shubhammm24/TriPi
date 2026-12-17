@@ -12,6 +12,8 @@ Usage:
 
 from tripi_project.settings import *  # noqa: F401,F403
 
+ALLOWED_HOSTS = ["testserver", "localhost", "127.0.0.1"]
+
 # Override database to SQLite in-memory for tests
 DATABASES = {
     "default": {
@@ -19,6 +21,19 @@ DATABASES = {
         "NAME": ":memory:",
     }
 }
+
+# Opt-in PostgreSQL integration tests use a separate test database, never the
+# application's live database. The test role needs CREATEDB permission.
+if os.getenv("TRIPI_TEST_POSTGRES") == "1":
+    DATABASES = {"default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "postgres",
+        "USER": os.getenv("POSTGRES_USER", "tripi"),
+        "PASSWORD": os.getenv("POSTGRES_PASSWORD", "tripi_dev"),
+        "HOST": os.getenv("POSTGRES_HOST", "localhost"),
+        "PORT": os.getenv("POSTGRES_PORT", "5432"),
+        "TEST": {"NAME": "test_tripi_jobs"},
+    }}
 
 # Speed up password hashing in tests (don't need security, need speed)
 PASSWORD_HASHERS = [

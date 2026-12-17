@@ -23,6 +23,7 @@ from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from trips.permissions import guest_token
 from trips.models import AgentTask, Itinerary, Message, Session, TripPreferences
 from trips.serializers import GenerateRequestSerializer, RefineRequestSerializer
 
@@ -137,7 +138,7 @@ class TestGenerateEndpoint:
         assert response.status_code == status.HTTP_202_ACCEPTED
         assert "session_id" in response.data
         assert "task_id" in response.data
-        assert response.data["status"] == "pending"
+        assert response.data["status"] == "queued"
 
         # Verify database records were created
         session_id = response.data["session_id"]
@@ -284,7 +285,7 @@ class TestTaskStatusEndpoint:
         session = Session.objects.create()
         task = AgentTask.objects.create(session=session, task_type="generate")
 
-        response = api_client.get(f"/api/tasks/{task.id}/")
+        response = api_client.get(f"/api/tasks/{task.id}/", HTTP_X_GUEST_TOKEN=guest_token(session))
         assert response.status_code == 200
         assert response.data["status"] == "pending"
         assert response.data["result"] is None
@@ -303,7 +304,7 @@ class TestTaskStatusEndpoint:
             },
         )
 
-        response = api_client.get(f"/api/tasks/{task.id}/")
+        response = api_client.get(f"/api/tasks/{task.id}/", HTTP_X_GUEST_TOKEN=guest_token(session))
         assert response.status_code == 200
         assert response.data["status"] == "completed"
         assert response.data["result"]["itinerary"] == "# Your Trip\nDay 1..."

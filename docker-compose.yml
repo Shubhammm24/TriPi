@@ -25,6 +25,9 @@ services:
   # ---------------------------------------------------------------------------
   redis:
     image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
     ports:
       - "6379:6379"
     healthcheck:
@@ -85,6 +88,23 @@ services:
   # ---------------------------------------------------------------------------
   # Next.js frontend (unchanged)
   # ---------------------------------------------------------------------------
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: celery -A tripi_project beat -l info --schedule=/tmp/celerybeat-schedule
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_HOST=db
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   frontend:
     build:
       context: .
@@ -102,3 +122,4 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:

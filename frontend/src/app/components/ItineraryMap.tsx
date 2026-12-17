@@ -1,5 +1,7 @@
 "use client";
 
+import { escapeHtml } from "@/app/utils/escapeHtml";
+
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -131,15 +133,15 @@ export default function ItineraryMap({ places, destination }: ItineraryMapProps)
 
         // Popup content
         const costStr = place.cost > 0
-          ? `<br/><span style="color:#4cd7f6">💰 ${place.currency} ${place.cost.toLocaleString()}${place.cost_usd > 0 ? ` (~$${place.cost_usd})` : ""}</span>`
+          ? `<br/><span style="color:#4cd7f6">💰 ${escapeHtml(place.currency)} ${escapeHtml(place.cost.toLocaleString())}${place.cost_usd > 0 ? ` (~$${escapeHtml(place.cost_usd)})` : ""}</span>`
           : "";
 
         marker.bindPopup(
           `<div style="font-family: Inter, sans-serif; font-size: 13px; min-width: 180px;">
-            <strong style="font-size: 14px; color: #dae2fd;">${icon} ${place.name}</strong>
-            <br/><span style="color: #908fa0;">Day ${place.day} · ${place.time}</span>
+            <strong style="font-size: 14px; color: #dae2fd;">${icon} ${escapeHtml(place.name)}</strong>
+            <br/><span style="color: #908fa0;">Day ${escapeHtml(place.day)} · ${escapeHtml(place.time)}</span>
             ${costStr}
-            ${place.description ? `<br/><span style="color: #c7c4d7; font-size: 12px;">${place.description}</span>` : ""}
+            ${place.description ? `<br/><span style="color: #c7c4d7; font-size: 12px;">${escapeHtml(place.description)}</span>` : ""}
           </div>`,
           {
             className: "tripi-popup",

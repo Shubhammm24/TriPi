@@ -49,7 +49,7 @@ TriPi is not a standard static chatbot. It is a **fully autonomous agentic AI sy
 1. **Autonomously Reasons & Chains Tools**: Selects relevant live data providers (weather, attractions, currency, local facts, search, knowledge base) dynamically using the ReAct (Reason + Act) pattern.
 2. **Retrieves Real-Time Ground Truth**: Queries external APIs and a built-in ChromaDB RAG vector store for verified travel tips, current safety guidelines, and live currency rates.
 3. **Synthesizes Complete Itineraries**: Generates comprehensive day-by-day itineraries featuring exact timings, transport recommendations, meal spots matching dietary needs, estimated budgets, and bad-weather indoor alternatives.
-4. **Refines Iteratively with Conversational Memory**: Supports multi-turn chat powered by LangGraph's `MemorySaver` — ask questions, swap activities, adjust budgets, or tailor plans dynamically.
+4. **Refines Iteratively with Conversational Memory**: Supports multi-turn chat using bounded replay of persisted conversation history — ask questions, swap activities, adjust budgets, or tailor plans dynamically.
 5. **Interactive & Voice-Enabled**: Visualizes places on interactive Leaflet maps, breaks down budgets with dynamic donut charts, fetches real Unsplash destination photos, exports branded PDFs, and allows hands-free voice conversations with Speech-to-Text and Text-to-Speech.
 
 ---
@@ -111,7 +111,7 @@ TriPi is not a standard static chatbot. It is a **fully autonomous agentic AI sy
 │                                  │     │  State Loop:                     │
 │  - Executes 30-60s agent jobs    │◄────┤  Reason ──► Act ──► Observe      │
 │  - Updates DB task & session     │     │                                  │
-│  - Handles retry & timeouts      │     │  Memory: MemorySaver (threads)   │
+│  - Handles retry & timeouts      │     │  Memory: database history       │
 └──────────────────────────────────┘     └─────────────────┬────────────────┘
                                                            │
                       ┌────────────────────────────────────┴────────────────────────────────────┐
@@ -238,7 +238,7 @@ npm run dev
 
 ### Option B: Containerized with Docker Compose
 
-To run the complete production-grade stack including **PostgreSQL**, **Redis**, **Celery Worker**, **Django Backend**, and **Next.js Frontend**:
+To run the containerized stack (additional deployment hardening is still required) including **PostgreSQL**, **Redis**, **Celery Worker**, **Django Backend**, and **Next.js Frontend**:
 
 ```bash
 # Ensure Docker Desktop is installed and running
@@ -257,7 +257,7 @@ docker compose up --build -d
 ```
 TriPi/
 ├── agent/                          # LangGraph ReAct Autonomous Agent
-│   ├── graph.py                    #   Agent builder: wires Gemini LLM + tools + MemorySaver
+│   ├── graph.py                    #   Agent builder: wires Gemini LLM + tools + database context
 │   ├── prompts.py                  #   System prompts & synthesis templates
 │   ├── state.py                    #   Pydantic state schemas (AgentState, TripRequest)
 │   └── callbacks.py                #   Real-time activity callbacks for UI tracking
@@ -419,7 +419,7 @@ Dispatches an asynchronous trip generation task.
 {
   "session_id": "7b36f014-9964-4e78-98e8-6e542d8cae29",
   "task_id": "d8e3ab42-4f81-432b-8a19-9436ea3a58e3",
-  "status": "pending"
+  "status": "queued"
 }
 ```
 
@@ -575,3 +575,139 @@ This project is licensed under the **MIT License** — see the [LICENSE](LICENSE
   Built with ❤️ by <a href="https://github.com/Shubhammm24">Shubham</a><br/>
   <sub>Powered by LangGraph · Google Gemini · Django REST Framework · Next.js</sub>
 </p>
+
+
+## Security setup (phase 1)
+
+Phase 1 adds ownership checks, expiring guest credentials, shared admission
+limits, password validation, and safe text escaping in maps/PDF exports.
+The remaining deployment work from the audit is still required before launch.
+
+### Apply and verify
+
+```bash
+pip install -r requirements-dev.txt
+python backend/manage.py migrate
+python -m pytest -p no:cacheprovider
+cd frontend
+npm run test:security
+npm run build
+```
+
+Tests use an isolated in-memory database by default. Migration `0003` creates
+admission-limit tables; apply it before serving requests with this version.
+
+### Session access
+
+New guest generate/chat responses include `guest_token`. Send it in
+`X-Guest-Token` for task polling, refinement, and chat on that session. Tokens
+expire after seven days and must not appear in URLs or logs. The frontend keeps
+them in tab-scoped session storage, with an in-memory fallback. Existing guest
+sessions without a credential are inaccessible through the API; start a new
+session. There is intentionally no token recovery endpoint based on a UUID alone.
+Authenticated sessions require the owning user's Bearer token or Django login;
+a guest token cannot access an account-owned session. Session history remains
+account-only. Unknown session IDs in chat return 404 instead of creating rows.
+
+### Production settings
+
+Set `DJANGO_ENV=production`, `DJANGO_DEBUG=False`, a randomly generated
+`DJANGO_SECRET_KEY` of at least 50 characters, explicit `DJANGO_ALLOWED_HOSTS`,
+and `USE_POSTGRES=true`. Startup rejects unsafe secrets, wildcard hosts, debug
+mode in the production environment, and SQLite in production. Configure database
+credentials separately. For a separate frontend origin, set
+`DJANGO_CORS_ALLOWED_ORIGINS` to its HTTPS origin. Set
+`DJANGO_CSRF_TRUSTED_ORIGINS` where cross-origin admin/session login is needed.
+HTTPS redirects, secure session/CSRF cookies and HSTS are enabled with debug off.
+Enable `DJANGO_TRUST_PROXY=true` only behind an ingress that strips incoming
+forwarded-protocol headers and sets its own. Verify the final deployed configuration:
+
+```bash
+python backend/manage.py check --deploy --fail-level WARNING
+```
+
+### Usage limits
+
+Defaults are 180 API requests/minute, 10 auth requests/minute, 30 AI request
+attempts per 24-hour window, and two active AI jobs. AI quotas include extraction
+and invalid/rejected attempts; they are not a monetary spending cap. Limits apply
+to both source IP and account, where authenticated, and are adjustable through the
+variables in `.env.example`. Exceeding a limit returns 429 with `Retry-After`.
+Counters are shared in the database and use PostgreSQL row locks in production.
+Local SQLite development is not a concurrent production validation environment.
+
+IP accounting uses `REMOTE_ADDR`, ignoring untrusted forwarded-IP headers.
+Configure ingress client-IP handling and edge rate limits; otherwise users behind
+one proxy/NAT share an IP allowance. Queued/running/retrying jobs keep their concurrency
+slot until terminal status, including scheduled retries. Synchronous extraction
+leases expire after ten minutes if the request process crashes. Phase 2 schedules stale-job recovery through Celery Beat. Expired quota rows and terminal
+lease rows should be periodically pruned as part of operations setup.
+
+Account password validation now uses Django's configured validators. Request
+strings/lists are bounded, and trip duration is capped at 30 days; semantic date
+and budget validation remains phase 3 work. These changes do not complete the
+Docker routing, persistent conversation memory, or full deployment hardening.
+
+
+## Durable execution (phase 2)
+
+Apply migration `0004` before starting the updated API, workers, or scheduler.
+Stop old workers first; they do not implement execution claims. Existing saved
+trips/messages are retained. Legacy queued jobs without persisted prompts cannot
+be reconstructed after a lost broker message and eventually fail safely.
+
+Conversation context now comes from PostgreSQL in production (SQLite locally):
+saved preferences, the latest itinerary up to 40,000 characters, and the latest
+12 committed messages up to 4,000 characters each. There is no process-local
+LangGraph checkpoint. This preserves conversation across workers and restarts,
+but does not resume halfway through a tool call; failed attempts restart the run.
+
+Tasks move through `queued -> running -> completed`, or `running -> retrying ->
+running -> failed/completed`. Legacy `pending` records remain readable. A maximum
+of two execution attempts is enforced in the database. Empty model output fails
+instead of producing a fake successful itinerary. Error responses omit provider
+exception details. Chat persists messages only; generate/refine creates a new
+itinerary version. Refinement asks the model for the complete updated plan.
+
+PostgreSQL session row locks serialize task claims and result commits. Every
+execution has an expiring claim token: an expired/recovered worker cannot overwrite
+newer results. Messages, itinerary version, task result and session state commit
+in one transaction, with unique task/result constraints. Duplicate delivery of
+one task UUID cannot commit twice. Submitting a new HTTP request still creates a
+new task; this is job-delivery idempotency, not HTTP request deduplication.
+
+Celery Beat runs recovery every 60 seconds. It republishes queued requests whose
+initial broker delivery failed, recovers expired 180-second execution claims,
+and fails requests waiting longer than 15 minutes. Keep exactly one Beat
+scheduler running. Docker Compose now includes `celery-beat` and persistent Redis
+AOF storage. For non-Docker background execution, enable `USE_REDIS=true` and run:
+
+```bash
+# From backend/, in separate processes with the same environment:
+celery -A tripi_project worker -l info --concurrency=2
+celery -A tripi_project beat -l info
+```
+
+Production startup now requires Redis-backed execution. Local eager mode retries
+inline without Beat; queued-job recovery after a local process crash still needs
+a scheduler. A broker outage returns 202 with a durable queued task, rather than
+reporting failure and inviting duplicate submissions. Frontend polling treats
+queued/retrying as active; refresh recovery and longer polling UX remain phase 4.
+
+Task metrics store attempt count, execution duration, and provider-reported token
+usage for the successful attempt. Missing/failed provider usage is unknown, not
+zero. External model/tool calls may repeat after a crash; exactly-once provider
+billing is not guaranteed. Durations exclude time spent waiting in the queue.
+
+The task regression suite mocks providers and delivery. PostgreSQL lock tests
+are opt-in and use a dedicated `test_tripi_jobs` database (the role needs CREATEDB):
+
+```powershell
+$env:TRIPI_TEST_POSTGRES = "1"
+# Set POSTGRES_HOST, POSTGRES_PORT, POSTGRES_USER, POSTGRES_PASSWORD for a test server.
+python -m pytest backend/trips/test_tasks.py -p no:cacheprovider
+```
+
+These integration tests are skipped by the default SQLite suite. Actual worker
+crash/restart, broker outage and PostgreSQL concurrency validation in staging are
+still required before public deployment.

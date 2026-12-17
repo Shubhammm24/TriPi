@@ -1,11 +1,18 @@
 "use client";
 
+import { guestHeaders, rememberGuest } from "@/app/utils/sessionAccess";
+
 import { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useVoice } from "@/app/hooks/useVoice";
 import { useTTS } from "@/app/hooks/useTTS";
 import { useVoiceSettings } from "@/app/hooks/useVoiceSettings";
 import VoiceSettings from "@/app/components/VoiceSettings";
+import {
+  parseVoiceConciergeResponse,
+  stripMarkdownSymbols,
+  StructuredVoiceItem,
+} from "@/app/utils/voiceFormatter";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -13,6 +20,9 @@ interface Message {
   id: string;
   sender: "user" | "concierge";
   text: string;
+  spokenText?: string;
+  structuredItems?: StructuredVoiceItem[];
+  hasItineraryUpdate?: boolean;
   timestamp: string;
 }
 
@@ -41,11 +51,16 @@ export default function VoiceChatPanel({
       id: "welcome",
       sender: "concierge",
       text: destination
-        ? `Hi! I'm your TriPi Voice Concierge for ${destination}. You can tap the mic to ask me questions, adjust your schedule, or ask for local recommendations!`
+        ? `Hi! I'm your TriPi Voice Concierge for ${destination}. You can tap the mic to ask me questions, adapt your schedule, or explore top local spots!`
+        : "Hi! I'm your TriPi Voice Concierge. Ask me anything about planning your dream trip, finding hidden spots, or optimizing your travel budget!",
+      spokenText: destination
+        ? `Hi! I'm your TriPi Voice Concierge for ${destination}. Tap the mic to ask me questions, adapt your schedule, or explore local recommendations!`
         : "Hi! I'm your TriPi Voice Concierge. Ask me anything about planning your dream trip, finding hidden spots, or optimizing your travel budget!",
       timestamp: "Just now",
     },
   ]);
+
+  const chatSessionRef = useRef<string | undefined>(undefined);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -89,11 +104,10 @@ export default function VoiceChatPanel({
       setIsProcessing(true);
 
       try {
-        const validSessionId =
-          sessionId &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)
-            ? sessionId
-            : undefined;
+        const candidate = sessionId || chatSessionRef.current;
+        const validSessionId = candidate &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate)
+            ? candidate : undefined;
 
         const isRefineRequest =
           /change|swap|replace|modify|update|more|less|add|remove|budget/i.test(trimmed) &&
@@ -109,7 +123,7 @@ export default function VoiceChatPanel({
 
         const res = await fetch(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...guestHeaders(validSessionId) },
           body: JSON.stringify(body),
         });
 
@@ -118,6 +132,10 @@ export default function VoiceChatPanel({
         }
 
         const data = await res.json();
+        if (data.session_id) {
+          rememberGuest(data.session_id, data.guest_token);
+          chatSessionRef.current = data.session_id;
+        }
 
         // Django returns task ID for background Celery processing or direct reply
         let replyText = "";
@@ -133,7 +151,7 @@ export default function VoiceChatPanel({
             polls++;
 
             try {
-              const pollRes = await fetch(`${API_URL}/api/tasks/${data.task_id}/`);
+              const pollRes = await fetch(`${API_URL}/api/tasks/${data.task_id}/`, { headers: guestHeaders(data.session_id || validSessionId) });
               if (!pollRes.ok) continue;
               const taskData = await pollRes.json();
 
@@ -144,8 +162,8 @@ export default function VoiceChatPanel({
                     "I've updated your itinerary based on your request! Check out the itinerary tab to see the latest schedule.";
                 } else {
                   replyText =
-                    taskData.result.reply ||
                     taskData.result.itinerary ||
+                    taskData.result.reply ||
                     taskData.result.message ||
                     "I've processed your travel request!";
                 }
@@ -164,24 +182,35 @@ export default function VoiceChatPanel({
           }
         } else {
           replyText =
+            data.itinerary ||
             data.reply ||
             data.message ||
-            data.itinerary ||
             "Here's what I recommend for your journey!";
+        }
+
+        // Parse specifically for the Voice Concierge (removes *, # and condenses into clean highlights)
+        const parsed = parseVoiceConciergeResponse(replyText, destination);
+
+        // Keep the main output intact and detailed: pass the full raw itinerary to the main page
+        if (isRefineRequest && parsed.hasItineraryUpdate && parsed.rawItinerary) {
+          onItineraryUpdated?.(parsed.rawItinerary);
         }
 
         const conciergeMsg: Message = {
           id: `concierge-${Date.now()}`,
           sender: "concierge",
-          text: replyText,
+          text: parsed.displayText,
+          spokenText: parsed.spokenText,
+          structuredItems: parsed.structuredItems,
+          hasItineraryUpdate: parsed.hasItineraryUpdate,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         };
 
         setMessages((prev) => [...prev, conciergeMsg]);
 
-        // Automatically speak response if enabled
+        // Automatically speak response if enabled (using natural, symbol-free spoken text)
         if (settings.autoReadChat) {
-          speak(replyText);
+          speak(conciergeMsg.spokenText || conciergeMsg.text);
         }
       } catch (err: unknown) {
         const errorMsg =
@@ -202,7 +231,7 @@ export default function VoiceChatPanel({
         setIsProcessing(false);
       }
     },
-    [isProcessing, sessionId, itinerary, onItineraryUpdated, settings.autoReadChat, speak, stopTTS]
+    [isProcessing, sessionId, itinerary, destination, onItineraryUpdated, settings.autoReadChat, speak, stopTTS]
   );
 
   // Speech to Text hook
@@ -462,13 +491,75 @@ export default function VoiceChatPanel({
                           : "voice-chat-bubble--concierge"
                       }`}
                     >
-                      <div className="voice-bubble-text">{msg.text}</div>
+                      {msg.sender === "concierge" &&
+                      msg.structuredItems &&
+                      msg.structuredItems.length > 0 ? (
+                        <div className="voice-structured-card">
+                          {msg.structuredItems.map((item, idx) => {
+                            if (item.type === "header") {
+                              return (
+                                <div key={idx} className="voice-structured-header">
+                                  {item.content}
+                                </div>
+                              );
+                            }
+                            if (item.type === "day") {
+                              return (
+                                <div key={idx} className="voice-structured-day-pill">
+                                  <span className="voice-day-tag">{item.title}</span>
+                                  <span className="voice-day-desc">{item.content}</span>
+                                </div>
+                              );
+                            }
+                            if (item.type === "bullet") {
+                              return (
+                                <div key={idx} className="voice-structured-bullet">
+                                  <span className="voice-bullet-dot">•</span>
+                                  <div className="voice-bullet-content">
+                                    {item.title && (
+                                      <strong className="voice-bullet-title">
+                                        {item.title}:{" "}
+                                      </strong>
+                                    )}
+                                    <span>{item.content}</span>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            if (item.type === "tip") {
+                              return (
+                                <div key={idx} className="voice-structured-tip">
+                                  💡 {item.title ? <strong>{item.title}: </strong> : null}
+                                  {item.content}
+                                </div>
+                              );
+                            }
+                            if (item.type === "badge") {
+                              return (
+                                <div key={idx} className="voice-structured-badge">
+                                  {item.content}
+                                </div>
+                              );
+                            }
+                            return (
+                              <div key={idx} className="voice-bubble-text">
+                                {item.content}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="voice-bubble-text">
+                          {stripMarkdownSymbols(msg.text)}
+                        </div>
+                      )}
+
                       <div className="voice-bubble-meta">
                         <span>{msg.timestamp}</span>
                         {msg.sender === "concierge" && (
                           <button
                             className="voice-bubble-speak-btn"
-                            onClick={() => speak(msg.text)}
+                            onClick={() => speak(msg.spokenText || msg.text)}
                             title="Listen to this message"
                           >
                             🔊 Listen

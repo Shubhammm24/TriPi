@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "tripi_project.settings"
+DJANGO_SETTINGS_MODULE = "tripi_project.test_settings"
 pythonpath = ["backend", "."]
 python_files = ["tests.py", "test_*.py"]
 python_classes = ["Test*"]

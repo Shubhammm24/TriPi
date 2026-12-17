@@ -1,6 +1,8 @@
 """DRF serializers for user registration and profile."""
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from rest_framework import serializers
 
 User = get_user_model()
@@ -18,6 +20,14 @@ class RegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["username", "email", "password"]
+
+    def validate(self, attrs):
+        user = User(username=attrs.get("username", ""), email=attrs.get("email", ""))
+        try:
+            validate_password(attrs["password"], user=user)
+        except ValidationError as exc:
+            raise serializers.ValidationError({"password": exc.messages})
+        return attrs
 
     def create(self, validated_data):
         user = User.objects.create_user(

@@ -27,9 +27,22 @@ AgentTask
 """
 
 import uuid
+from django.utils import timezone
 
 from django.conf import settings
 from django.db import models
+
+
+class AdmissionBucket(models.Model):
+    key = models.CharField(max_length=100, unique=True)
+    count = models.PositiveIntegerField(default=0)
+    reset_at = models.DateTimeField(default=timezone.now)
+
+
+class AILease(models.Model):
+    identity = models.CharField(max_length=80, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+    task = models.ForeignKey("AgentTask", null=True, on_delete=models.CASCADE)
 
 
 class Session(models.Model):
@@ -56,7 +69,7 @@ class Session(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     thread_id = models.UUIDField(
         default=uuid.uuid4,
-        help_text="LangGraph MemorySaver thread_id — identifies the conversation.",
+        help_text="Stable conversation thread ID — identifies the conversation.",
     )
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -143,6 +156,8 @@ class Itinerary(models.Model):
         on_delete=models.CASCADE,
         related_name="itineraries",
     )
+    task = models.OneToOneField("AgentTask", null=True, blank=True, on_delete=models.SET_NULL,
+                                related_name="saved_itinerary")
     version = models.PositiveIntegerField(default=1)
     content = models.TextField(
         help_text="Markdown itinerary content returned by the agent.",
@@ -176,13 +191,9 @@ class Itinerary(models.Model):
 class Message(models.Model):
     """A single conversation turn in a refine/chat flow.
 
-    Why this model exists:
-    - LangGraph's MemorySaver stores conversation history in-memory.
-      When the server restarts, all conversation context is lost.
-    - This model is the durable copy — it lets you replay past
-      conversations and show chat history in the UI.
-    - Linked to Session (not Itinerary) because a conversation may
-      span multiple refinements.
+    The task runner rebuilds bounded context from committed messages and the
+    latest itinerary for every execution, independent of worker process.
+    Failed attempts do not append partial conversation turns.
 
     Why not store messages inside Itinerary as a JSONField?
     - Individual rows are queryable: "show me all user messages across
@@ -201,6 +212,8 @@ class Message(models.Model):
         on_delete=models.CASCADE,
         related_name="messages",
     )
+    task = models.ForeignKey("AgentTask", null=True, blank=True, on_delete=models.SET_NULL,
+                             related_name="saved_messages")
     role = models.CharField(
         max_length=10,
         choices=Role.choices,
@@ -210,7 +223,8 @@ class Message(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
-        ordering = ["created_at"]
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["task", "role"], name="unique_task_message_role")]
 
     def __str__(self):
         preview = self.content[:60] + "…" if len(self.content) > 60 else self.content
@@ -233,7 +247,9 @@ class AgentTask(models.Model):
     """
 
     class Status(models.TextChoices):
-        PENDING = "pending", "Pending"
+        PENDING = "pending", "Pending (legacy)"
+        QUEUED = "queued", "Queued"
+        RETRYING = "retrying", "Retrying"
         RUNNING = "running", "Running"
         COMPLETED = "completed", "Completed"
         FAILED = "failed", "Failed"
@@ -244,6 +260,13 @@ class AgentTask(models.Model):
         on_delete=models.CASCADE,
         related_name="tasks",
     )
+    prompt = models.TextField(default="", blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    run_token = models.UUIDField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    available_at = models.DateTimeField(default=timezone.now)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
     celery_task_id = models.CharField(
         max_length=255,
         blank=True,

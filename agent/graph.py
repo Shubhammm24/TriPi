@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.prebuilt import create_react_agent
 
 from agent.prompts import SYSTEM_PROMPT
@@ -62,13 +61,10 @@ def build_agent(api_key: str | None = None):
         *_get_optional_tools(),
     ]
 
-    memory = MemorySaver()
-
-    # LangGraph v1.2+ uses `state_modifier` for system prompt injection
+    # Context is rebuilt from committed database history by the task runner.
     agent = create_react_agent(
         model=llm,
         tools=tools,
-        checkpointer=memory,
         prompt=SYSTEM_PROMPT,
     )
 

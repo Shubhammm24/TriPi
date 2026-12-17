@@ -17,6 +17,7 @@ import re
 
 import httpx
 from django.conf import settings
+from django.db import transaction
 from langchain_google_genai import ChatGoogleGenerativeAI
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -25,7 +26,9 @@ from rest_framework.views import APIView
 from rest_framework import generics
 
 from trips.models import AgentTask, Itinerary, Message, Session, TripPreferences
-from trips.permissions import IsOwner
+from trips.permissions import IsOwner, guest_token, require_access
+from trips.security import limited_ai, attach_admission
+from rest_framework.exceptions import NotFound
 from trips.serializers import (
     ChatRequestSerializer,
     ExtractRequestSerializer,
@@ -38,9 +41,20 @@ from trips.serializers import (
     TaskCreatedSerializer,
     TaskStatusSerializer,
 )
-from trips.tasks import run_agent_task
+from trips.tasks import run_agent_task, publish_task
+from kombu.exceptions import OperationalError as BrokerError
 
 logger = logging.getLogger("trips.views")
+
+
+def _new_task(request, session, task_type, prompt):
+    with transaction.atomic():
+        # Serialize submission ordering and attach admission in the same commit.
+        Session.objects.select_for_update().get(pk=session.pk)
+        task = AgentTask.objects.create(session=session, task_type=task_type,
+                                        prompt=prompt, status="queued")
+        attach_admission(request, task)
+        return task
 
 
 # ---------------------------------------------------------------------------
@@ -56,6 +70,8 @@ class HealthView(APIView):
     """
 
     permission_classes = [AllowAny]
+
+    throttle_classes = []
 
     def get(self, request):
         return Response({"status": "ok", "agent": "TriPi v2.0 (Django)"})
@@ -73,85 +89,79 @@ class GenerateView(APIView):
     1. Validate the request body
     2. Create Session + TripPreferences in the database
     3. Dispatch a Celery task to run the agent
-    4. Return {session_id, task_id, status: "pending"} immediately
+    4. Return {session_id, task_id, status: "queued"} immediately
 
     The frontend polls GET /api/tasks/<task_id>/ for the result.
     """
 
     permission_classes = [AllowAny]
 
+    @limited_ai
     def post(self, request):
         serializer = GenerateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        # Create session (link to user if authenticated)
-        session = Session.objects.create(
-            user=request.user if request.user.is_authenticated else None,
-        )
+        with transaction.atomic():
+            # Create session (link to user if authenticated)
+            session = Session.objects.create(
+                user=request.user if request.user.is_authenticated else None,
+            )
 
-        # Persist preferences
-        TripPreferences.objects.create(
-            session=session,
-            budget=data["budget"],
-            duration=data["duration"],
-            start_date=data["start_date"],
-            end_date=data["end_date"],
-            origin=data["origin"],
-            destination=data["destination"],
-            purpose=data.get("purpose", "Leisure"),
-            interests=data.get("interests", []),
-            dietary_preferences=data.get("dietary_preferences", []),
-            mobility_requirements=data.get("mobility_requirements", ""),
-            accommodation_type=data.get("accommodation_type", ""),
-            walking_tolerance=data.get("walking_tolerance", ""),
-            hidden_gems_preference=data.get("hidden_gems_preference", False),
-            cuisine_preferences=data.get("cuisine_preferences", []),
-            amenities=data.get("amenities", []),
-        )
+            # Persist preferences
+            TripPreferences.objects.create(
+                session=session,
+                budget=data["budget"],
+                duration=data["duration"],
+                start_date=data["start_date"],
+                end_date=data["end_date"],
+                origin=data["origin"],
+                destination=data["destination"],
+                purpose=data.get("purpose", "Leisure"),
+                interests=data.get("interests", []),
+                dietary_preferences=data.get("dietary_preferences", []),
+                mobility_requirements=data.get("mobility_requirements", ""),
+                accommodation_type=data.get("accommodation_type", ""),
+                walking_tolerance=data.get("walking_tolerance", ""),
+                hidden_gems_preference=data.get("hidden_gems_preference", False),
+                cuisine_preferences=data.get("cuisine_preferences", []),
+                amenities=data.get("amenities", []),
+            )
 
-        # Build prompt (same template as FastAPI main.py)
-        prompt = f"""Plan a trip with these preferences:
-- Destination: {data['destination']}
-- Duration: {data['duration']} days
-- Dates: {data['start_date']} to {data['end_date']}
-- Budget: {data['budget']}
-- Traveling from: {data['origin']}
-- Purpose: {data.get('purpose', 'Leisure')}
-- Interests: {', '.join(data.get('interests', [])) or 'Various'}
-- Dietary: {', '.join(data.get('dietary_preferences', [])) or 'No restrictions'}
-- Mobility: {data.get('mobility_requirements') or 'No special needs'}
-- Accommodation: {data.get('accommodation_type') or 'Any'}
-- Walking tolerance: {data.get('walking_tolerance') or 'Moderate'}
-- Cuisine preferences: {', '.join(data.get('cuisine_preferences', [])) or 'Local'}
-- Hidden gems preference: {'Yes' if data.get('hidden_gems_preference') else 'No'}
+            # Build prompt (same template as FastAPI main.py)
+            prompt = f"""Plan a trip with these preferences:
+    - Destination: {data['destination']}
+    - Duration: {data['duration']} days
+    - Dates: {data['start_date']} to {data['end_date']}
+    - Budget: {data['budget']}
+    - Traveling from: {data['origin']}
+    - Purpose: {data.get('purpose', 'Leisure')}
+    - Interests: {', '.join(data.get('interests', [])) or 'Various'}
+    - Dietary: {', '.join(data.get('dietary_preferences', [])) or 'No restrictions'}
+    - Mobility: {data.get('mobility_requirements') or 'No special needs'}
+    - Accommodation: {data.get('accommodation_type') or 'Any'}
+    - Walking tolerance: {data.get('walking_tolerance') or 'Moderate'}
+    - Cuisine preferences: {', '.join(data.get('cuisine_preferences', [])) or 'Local'}
+    - Hidden gems preference: {'Yes' if data.get('hidden_gems_preference') else 'No'}
 
-Please use your tools to gather real data and then create a detailed day-by-day itinerary."""
+    Please use your tools to gather real data and then create a detailed day-by-day itinerary."""
 
-        # Create agent task record
-        agent_task = AgentTask.objects.create(
-            session=session,
-            task_type="generate",
-        )
+            # Create agent task record
+            agent_task = _new_task(request, session, "generate", prompt)
 
-        # Dispatch to Celery
-        celery_result = run_agent_task.delay(
-            task_id=str(agent_task.id),
-            session_id=str(session.id),
-            prompt=prompt,
-            thread_id=str(session.thread_id),
-            task_type="generate",
-        )
-
-        # Store the Celery task ID for potential revocation
-        agent_task.celery_task_id = celery_result.id
-        agent_task.save(update_fields=["celery_task_id"])
+        # Publish only after the database transaction has committed.
+        try:
+            publish_task(agent_task)
+        except (BrokerError, ConnectionError, OSError):
+            # Durable row remains queued. Beat republishes after broker recovery.
+            logger.warning("Delivery deferred for task %s", agent_task.pk)
 
         return Response(
             TaskCreatedSerializer({
                 "session_id": session.id,
                 "task_id": agent_task.id,
-                "status": "pending",
+                "status": "queued",
+                "guest_token": guest_token(session) if session.user_id is None else None,
             }).data,
             status=status.HTTP_202_ACCEPTED,
         )
@@ -165,6 +175,7 @@ class RefineView(APIView):
 
     permission_classes = [AllowAny]
 
+    @limited_ai
     def post(self, request):
         serializer = RefineRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -178,29 +189,23 @@ class RefineView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        require_access(request, session)
+
         prompt = f"Please refine the itinerary based on this feedback: {data['feedback']}"
 
-        agent_task = AgentTask.objects.create(
-            session=session,
-            task_type="refine",
-        )
+        agent_task = _new_task(request, session, "refine", prompt)
 
-        celery_result = run_agent_task.delay(
-            task_id=str(agent_task.id),
-            session_id=str(session.id),
-            prompt=prompt,
-            thread_id=str(session.thread_id),
-            task_type="refine",
-        )
-
-        agent_task.celery_task_id = celery_result.id
-        agent_task.save(update_fields=["celery_task_id"])
+        try:
+            publish_task(agent_task)
+        except (BrokerError, ConnectionError, OSError):
+            # Durable row remains queued. Beat republishes after broker recovery.
+            logger.warning("Delivery deferred for task %s", agent_task.pk)
 
         return Response(
             TaskCreatedSerializer({
                 "session_id": session.id,
                 "task_id": agent_task.id,
-                "status": "pending",
+                "status": "queued",
             }).data,
             status=status.HTTP_202_ACCEPTED,
         )
@@ -211,6 +216,7 @@ class ChatView(APIView):
 
     permission_classes = [AllowAny]
 
+    @limited_ai
     def post(self, request):
         serializer = ChatRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -222,36 +228,27 @@ class ChatView(APIView):
             try:
                 session = Session.objects.get(id=session_id)
             except Session.DoesNotExist:
-                session = Session.objects.create(
-                    id=session_id,
-                    user=request.user if request.user.is_authenticated else None,
-                )
+                raise NotFound("Session not found")
+            require_access(request, session)
         else:
             session = Session.objects.create(
                 user=request.user if request.user.is_authenticated else None,
             )
 
-        agent_task = AgentTask.objects.create(
-            session=session,
-            task_type="chat",
-        )
+        agent_task = _new_task(request, session, "chat", data["message"])
 
-        celery_result = run_agent_task.delay(
-            task_id=str(agent_task.id),
-            session_id=str(session.id),
-            prompt=data["message"],
-            thread_id=str(session.thread_id),
-            task_type="chat",
-        )
-
-        agent_task.celery_task_id = celery_result.id
-        agent_task.save(update_fields=["celery_task_id"])
+        try:
+            publish_task(agent_task)
+        except (BrokerError, ConnectionError, OSError):
+            # Durable row remains queued. Beat republishes after broker recovery.
+            logger.warning("Delivery deferred for task %s", agent_task.pk)
 
         return Response(
             TaskCreatedSerializer({
                 "session_id": session.id,
                 "task_id": agent_task.id,
-                "status": "pending",
+                "status": "queued",
+                "guest_token": guest_token(session) if not session_id and session.user_id is None else None,
             }).data,
             status=status.HTTP_202_ACCEPTED,
         )
@@ -281,13 +278,14 @@ class TaskStatusView(APIView):
 
     def get(self, request, task_id):
         try:
-            agent_task = AgentTask.objects.get(id=task_id)
+            agent_task = AgentTask.objects.select_related("session").get(id=task_id)
         except AgentTask.DoesNotExist:
             return Response(
                 {"detail": "Task not found"},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        require_access(request, agent_task.session)
         return Response(
             TaskStatusSerializer({
                 "task_id": agent_task.id,
@@ -332,6 +330,7 @@ class ExtractPlacesView(APIView):
 
     permission_classes = [AllowAny]
 
+    @limited_ai
     def post(self, request):
         serializer = ExtractRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

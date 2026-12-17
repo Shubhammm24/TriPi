@@ -10,6 +10,8 @@ from datetime import timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
+from corsheaders.defaults import default_headers
 
 # Load .env from the project root (one level above backend/)
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -32,9 +34,39 @@ SECRET_KEY = os.getenv(
     "django-insecure-change-me-before-deploying-to-production",
 )
 
-DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in ("true", "1", "yes")
+PRODUCTION = os.getenv("DJANGO_ENV", "development").lower() == "production"
+DEBUG = os.getenv("DJANGO_DEBUG", "False" if PRODUCTION else "True").lower() in ("true", "1", "yes")
+if PRODUCTION and DEBUG:
+    raise ImproperlyConfigured("DJANGO_DEBUG must be false in production.")
 
-ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "*").split(",")
+ALLOWED_HOSTS = [h.strip() for h in os.getenv(
+    "DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1]" if DEBUG else ""
+).split(",") if h.strip()]
+if not DEBUG:
+    if (len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 5
+            or SECRET_KEY.startswith("django-insecure-") or "change-me" in SECRET_KEY):
+        raise ImproperlyConfigured("Production requires a strong DJANGO_SECRET_KEY (50+ characters).")
+    if not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS:
+        raise ImproperlyConfigured("Production requires explicit DJANGO_ALLOWED_HOSTS.")
+SECURE_SSL_REDIRECT = not DEBUG
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_HSTS_SECONDS = 31536000 if not DEBUG else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
+SECURE_HSTS_PRELOAD = not DEBUG
+SECURE_REFERRER_POLICY = "same-origin"
+# Enable only when a trusted proxy strips and sets this header.
+if os.getenv("DJANGO_TRUST_PROXY", "false").lower() == "true":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = [v.strip() for v in os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if v.strip()]
+DATA_UPLOAD_MAX_MEMORY_SIZE = 131072
+GUEST_TOKEN_MAX_AGE = 7 * 86400
+API_REQUESTS_PER_MINUTE = int(os.getenv("API_REQUESTS_PER_MINUTE", "180"))
+AUTH_REQUESTS_PER_MINUTE = int(os.getenv("AUTH_REQUESTS_PER_MINUTE", "10"))
+AI_REQUESTS_PER_DAY = int(os.getenv("AI_REQUESTS_PER_DAY", "30"))
+AI_MAX_CONCURRENT = int(os.getenv("AI_MAX_CONCURRENT", "2"))
+AI_LEASE_SECONDS = 600
+
 
 # ---------------------------------------------------------------------------
 # Applications
@@ -177,15 +209,15 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ---------------------------------------------------------------------------
-# CORS — allow the Next.js frontend on any origin during development.
-#
-# Why allow all? The existing FastAPI app had allow_origins=["*"].
-# We match that behaviour so the frontend keeps working.
-# In production, lock this down to the frontend's actual domain.
+# CORS: allow only configured frontend origins; guest/JWT access uses headers.
 # ---------------------------------------------------------------------------
 
-CORS_ALLOW_ALL_ORIGINS = True
-CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOWED_ORIGINS = [v.strip() for v in os.getenv(
+    "DJANGO_CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000" if DEBUG else ""
+).split(",") if v.strip()]
+CORS_ALLOW_HEADERS = (*default_headers, "x-guest-token")
 
 # ---------------------------------------------------------------------------
 # Django REST Framework
@@ -212,7 +244,7 @@ REST_FRAMEWORK = {
     # instead of a flat array. Prevents unbounded queries.
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
-    "DEFAULT_THROTTLE_CLASSES": [],
+    "DEFAULT_THROTTLE_CLASSES": ["trips.security.RequestThrottle"],
     "EXCEPTION_HANDLER": "rest_framework.views.exception_handler",
 }
 
@@ -299,4 +331,20 @@ LOGGING = {
             "propagate": False,
         },
     },
+}
+
+# Shared admission limits require row-level locking in production.
+if not DEBUG and not USE_POSTGRES:
+    raise ImproperlyConfigured("Production requires USE_POSTGRES=true for atomic admission limits.")
+
+# Worker hard limit is 120 seconds; claims live longer to fence late results.
+AGENT_MAX_ATTEMPTS = 2
+AGENT_LEASE_SECONDS = 180
+AGENT_QUEUE_TIMEOUT = 900
+if not DEBUG and not USE_REDIS:
+    raise ImproperlyConfigured("Production requires USE_REDIS=true and a running worker and beat scheduler.")
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_BEAT_SCHEDULE = {
+    "recover-agent-jobs": {"task": "trips.tasks.recover_stuck_tasks", "schedule": 60.0},
 }

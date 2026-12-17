@@ -259,7 +259,10 @@ export function useTTS(options: UseTTSOptions = {}): UseTTSReturn {
     (text: string) => {
       if (!isSupported || !text.trim()) return;
 
-      const chunks = splitIntoChunks(text);
+      const cleanText = stripMarkdown(text);
+      if (!cleanText.trim()) return;
+
+      const chunks = splitIntoChunks(cleanText);
       queueRef.current.push(...chunks);
 
       onStartRef.current?.();
